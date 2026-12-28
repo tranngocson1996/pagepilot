@@ -74,6 +74,10 @@ struct AppSettings: Codable, Equatable {
     var lmstudioOn = false
     var lmstudioUrl = "http://localhost:1234/v1"
     var lmstudioModel = "auto"
+    var trendingOn = true
+    var trendingPriority = true
+    var trendingSince = "daily"
+    var trendingLangs = ""
     var batchMode = true
     var batchTime = "22:00"
     var ollamaOn = false
@@ -174,6 +178,10 @@ extension AppSettings {
         lmstudioUrl = v(.lmstudioUrl, lmstudioUrl)
         lmstudioModel = v(.lmstudioModel, lmstudioModel)
         batchMode = v(.batchMode, batchMode)
+        trendingOn = v(.trendingOn, trendingOn)
+        trendingPriority = v(.trendingPriority, trendingPriority)
+        trendingSince = v(.trendingSince, trendingSince)
+        trendingLangs = v(.trendingLangs, trendingLangs)
         batchTime = v(.batchTime, batchTime)
         ollamaUrl = v(.ollamaUrl, ollamaUrl)
         ollamaModel = v(.ollamaModel, ollamaModel)
@@ -258,6 +266,10 @@ extension AppSettings {
         hackernews_top = \(hnTop)
         github_new_repos = \(ghRepos)
         github_days = \(ghDays)
+        github_trending = \(trendingOn)
+        prioritize_trending = \(trendingOn && trendingPriority)
+        trending_since = \(q(trendingSince))
+        trending_languages = \(arr(trendingLangs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }))
 
         [image]
         template = \(q(imgTemplate))

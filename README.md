@@ -76,6 +76,13 @@ Muốn tự chạy khi bật máy: xem `deploy/com.pagepilot.plist` (macOS) ho�
 - **Ảnh:** 3 mẫu (Tối / Sáng / Nổi bật), watermark chữ (4 vị trí, chỉnh độ đậm), logo PNG.
 - **Facebook:** app hiện tên, ảnh đại diện, số người theo dõi của page, cho chọn page nếu bạn quản lý nhiều page, và báo rõ token đang thiếu quyền nào.
 
+## Ưu tiên GitHub Trending
+
+- App đọc trang github.com/trending (theo ngày, tuần hoặc tháng; lọc được theo ngôn ngữ), lấy cả số sao tăng hôm nay.
+- AI chọn đề trong các repo trending **chưa đăng** trước. Hết repo mới, hoặc không repo nào hợp chủ đề page, mới chuyển sang báo, RSS, Hacker News.
+- Bài về repo tự theo kiểu "giới thiệu repo/công cụ", ảnh đầu là README chụp trong khung cửa sổ Mac.
+- Xem danh sách tin app đang có: `./pagepilot sources`.
+
 ## Viết theo lô và hàng chờ đăng
 
 - Mỗi ngày tới **giờ viết lô** (mặc định 22:00), app viết đủ số bài cho các lượt sắp tới theo "số bài mỗi ngày" (trừ bài còn tồn), rồi gửi cả lô qua Telegram.

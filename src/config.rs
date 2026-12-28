@@ -116,11 +116,32 @@ pub struct Sources {
     pub github_new_repos: usize,
     #[serde(default = "d_gh_days")]
     pub github_days: i64,
+    /// Đọc trang github.com/trending
+    #[serde(default = "d_true")]
+    pub github_trending: bool,
+    /// "daily" | "weekly" | "monthly"
+    #[serde(default = "d_since")]
+    pub trending_since: String,
+    /// Lọc ngôn ngữ, ví dụ ["python", "typescript"] — trống = mọi ngôn ngữ
+    #[serde(default)]
+    pub trending_languages: Vec<String>,
+    /// Chọn đề trong repo trending trước, hết/không hợp mới tới nguồn khác
+    #[serde(default = "d_true")]
+    pub prioritize_trending: bool,
 }
 
 impl Default for Sources {
     fn default() -> Self {
-        Self { rss: vec![], hackernews_top: d_hn(), github_new_repos: d_gh(), github_days: d_gh_days() }
+        Self {
+            rss: vec![],
+            hackernews_top: d_hn(),
+            github_new_repos: d_gh(),
+            github_days: d_gh_days(),
+            github_trending: true,
+            trending_since: d_since(),
+            trending_languages: vec![],
+            prioritize_trending: true,
+        }
     }
 }
 
@@ -204,6 +225,7 @@ pub struct Secrets {
 fn d_language() -> String { "Tiếng Việt".into() }
 fn d_length() -> String { "150-250 từ".into() }
 fn d_times() -> Vec<String> { vec!["07:30".into(), "12:00".into(), "20:30".into()] }
+fn d_since() -> String { "daily".into() }
 fn d_batch_time() -> String { "22:00".into() }
 fn d_auto() -> String { "auto".into() }
 fn d_true() -> bool { true }

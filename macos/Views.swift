@@ -1216,6 +1216,25 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("Lấy repo từ GitHub Trending", isOn: $store.s.trendingOn)
+                if store.s.trendingOn {
+                    Toggle("Ưu tiên repo trending trước các nguồn khác", isOn: $store.s.trendingPriority)
+                    Picker("Trending theo", selection: $store.s.trendingSince) {
+                        Text("Hôm nay").tag("daily")
+                        Text("Tuần này").tag("weekly")
+                        Text("Tháng này").tag("monthly")
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("Chỉ lấy ngôn ngữ", text: $store.s.trendingLangs, prompt: Text("Trống = mọi ngôn ngữ. Ví dụ: python, typescript"))
+                    FieldHelp(text: store.s.trendingPriority
+                        ? "AI chọn đề trong repo trending chưa đăng trước. Hết repo mới hoặc không repo nào hợp chủ đề page thì mới lấy báo, RSS, Hacker News."
+                        : "Repo trending được trộn chung với các nguồn khác.")
+                }
+            } header: {
+                Label("Nguồn tin", systemImage: "chart.line.uptrend.xyaxis")
+            }
+
+            Section {
                 Toggle("Tự bắt đầu chạy khi mở app", isOn: $store.s.autoStartDaemon)
                 Toggle("Mở PagePilot khi đăng nhập máy", isOn: $loginItem)
                     .onChange(of: loginItem) { _, on in

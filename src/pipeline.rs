@@ -52,7 +52,8 @@ impl App {
 
 // ---------------- Bước 1: chọn đề ----------------
 
-async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String, Vec<usize>)> {
+/// `allow_skip`: được trả "không chọn" (index -1) khi không mục nào hợp chủ đề page
+async fn pick(app: &App, cands: &[Candidate], allow_skip: bool) -> Result<Option<(usize, String, Vec<usize>)>> {
     let list = cands
         .iter()
         .enumerate()
@@ -71,7 +72,13 @@ async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String, Vec<usiz
     );
     let user = format!(
         "Các bài đã đăng gần đây (tránh trùng):\n- {recent}\n\nDanh sách tin mới:\n{list}\n\n\
-         Trả về index tin được chọn, góc khai thác (angle) cụ thể cho độc giả của page, lý do ngắn, và các index cùng chủ đề (related, có thể rỗng)."
+         Trả về index tin được chọn, góc khai thác (angle) cụ thể cho độc giả của page, lý do ngắn, và các index cùng chủ đề (related, có thể rỗng).{}",
+        if allow_skip {
+            "\n\nĐây là các repo đang trending trên GitHub. Ưu tiên repo người đọc của page tự cài và dùng được, giải quyết việc cụ thể. \
+             Nếu KHÔNG repo nào hợp chủ đề page, trả index = -1."
+        } else {
+            ""
+        }
     );
     let schema = json!({
         "type": "object",
@@ -88,7 +95,12 @@ async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String, Vec<usiz
         .llm
         .ask_json(Ask { model: &app.cfg.models.picker, system: &system, user, effort: "low", schema: Some(schema), tools: None })
         .await?;
-    let idx = v["index"].as_u64().unwrap_or(0) as usize;
+    let raw = v["index"].as_i64().unwrap_or(0);
+    if raw < 0 && allow_skip {
+        tracing::info!("Không repo trending nào hợp chủ đề ({provider}): {}", v["reason"].as_str().unwrap_or(""));
+        return Ok(None);
+    }
+    let idx = raw.max(0) as usize;
     if idx >= cands.len() {
         bail!("AI chọn index {idx} không tồn tại");
     }
@@ -97,7 +109,7 @@ async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String, Vec<usiz
         .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).filter(|&n| n < cands.len() && n != idx).take(2).collect())
         .unwrap_or_default();
     tracing::info!("Chọn đề ({provider}): {} — {} (+{} nguồn cùng chủ đề)", cands[idx].title, v["reason"].as_str().unwrap_or(""), related.len());
-    Ok((idx, v["angle"].as_str().unwrap_or("").to_string(), related))
+    Ok(Some((idx, v["angle"].as_str().unwrap_or("").to_string(), related)))
 }
 
 // ---------------- Bước 1b: đọc nguồn ----------------
@@ -416,7 +428,33 @@ pub async fn generate(app: &App) -> Result<i64> {
         bail!("Không có tin mới nào từ các nguồn");
     }
     tracing::info!("Có {} tin mới", cands.len());
-    let (idx, angle, related_idx) = pick(app, &cands).await?;
+    // Ưu tiên GitHub Trending: chọn trong các repo trending chưa đăng trước
+    let trending_idx: Vec<usize> = cands.iter().enumerate().filter(|(_, c)| c.source == sources::TRENDING).map(|(i, _)| i).collect();
+    let mut picked = None;
+    if app.cfg.sources.prioritize_trending && !trending_idx.is_empty() {
+        tracing::info!("Ưu tiên GitHub Trending: {} repo chưa đăng", trending_idx.len());
+        let sub: Vec<Candidate> = trending_idx.iter().map(|&i| cands[i].clone()).collect();
+        if let Some((i, angle, rel)) = pick(app, &sub, true).await? {
+            picked = Some((trending_idx[i], angle, rel.into_iter().map(|r| trending_idx[r]).collect::<Vec<_>>()));
+        }
+    }
+    let (idx, angle, related_idx) = match picked {
+        Some(p) => p,
+        None => {
+            // hết repo trending mới / không hợp → các nguồn khác
+            let rest: Vec<usize> = if app.cfg.sources.prioritize_trending {
+                (0..cands.len()).filter(|i| !trending_idx.contains(i)).collect()
+            } else {
+                (0..cands.len()).collect()
+            };
+            if rest.is_empty() {
+                bail!("Không còn tin mới phù hợp");
+            }
+            let sub: Vec<Candidate> = rest.iter().map(|&i| cands[i].clone()).collect();
+            let (i, angle, rel) = pick(app, &sub, false).await?.context("AI không chọn được đề")?;
+            (rest[i], angle, rel.into_iter().map(|r| rest[r]).collect())
+        }
+    };
     let c = &cands[idx];
     let related: Vec<&Candidate> = related_idx.iter().map(|&i| &cands[i]).collect();
     for x in std::iter::once(c).chain(related.iter().copied()) {

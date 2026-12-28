@@ -3,7 +3,7 @@ use crate::config::Sources;
 use futures::future::join_all;
 use serde_json::Value;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub url: String,
     pub title: String,
@@ -138,14 +138,93 @@ async fn github(http: &reqwest::Client, n: usize, days: i64, token: &str) -> Vec
         .unwrap_or_default()
 }
 
+pub const TRENDING: &str = "GitHub Trending";
+
+/// Đọc trang github.com/trending (không có API chính thức nên đọc HTML)
+async fn github_trending(http: &reqwest::Client, since: &str, language: &str) -> Vec<Candidate> {
+    let lang = language.trim().to_lowercase().replace(' ', "-");
+    let url = if lang.is_empty() {
+        format!("https://github.com/trending?since={since}")
+    } else {
+        format!("https://github.com/trending/{lang}?since={since}")
+    };
+    let html = match http.get(&url).header("User-Agent", "Mozilla/5.0 (Macintosh) Chrome/131").send().await {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(e) => {
+            tracing::warn!("GitHub Trending lỗi: {e}");
+            return vec![];
+        }
+    };
+    parse_trending(&html)
+}
+
+pub fn parse_trending(html: &str) -> Vec<Candidate> {
+    use scraper::{Html, Selector};
+    let sel = |q: &str| Selector::parse(q).unwrap();
+    let doc = Html::parse_document(html);
+    let text = |e: scraper::ElementRef| e.text().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = vec![];
+    for row in doc.select(&sel("article.Box-row")) {
+        let Some(a) = row.select(&sel("h2 a")).next() else { continue };
+        let Some(href) = a.value().attr("href") else { continue };
+        let repo = href.trim_matches('/').to_string();
+        if repo.split('/').count() != 2 {
+            continue;
+        }
+        let desc = row.select(&sel("p")).next().map(text).unwrap_or_default();
+        let lang = row.select(&sel("[itemprop=programmingLanguage]")).next().map(text).unwrap_or_default();
+        let total = row.select(&sel("a[href$='/stargazers']")).next().map(text).unwrap_or_default();
+        // "1,234 stars today" / "5,678 stars this week"
+        let gained = row
+            .select(&sel("span"))
+            .map(text)
+            .find(|t| t.contains("stars today") || t.contains("stars this week") || t.contains("stars this month"))
+            .unwrap_or_default();
+        let gained = gained.replace("stars today", "sao hôm nay").replace("stars this week", "sao tuần này").replace("stars this month", "sao tháng này");
+        out.push(Candidate {
+            url: format!("https://github.com/{repo}"),
+            title: repo,
+            source: TRENDING.into(),
+            summary: format!("{desc} — ⭐{total} tổng, +{gained}{}", if lang.is_empty() { String::new() } else { format!(" — {lang}") }),
+        });
+    }
+    out
+}
+
 pub async fn collect(http: &reqwest::Client, s: &Sources, gh_token: &str) -> Vec<Candidate> {
+    // GitHub Trending đứng đầu danh sách
+    let mut trending = vec![];
+    if s.github_trending {
+        let langs: Vec<String> = if s.trending_languages.is_empty() { vec![String::new()] } else { s.trending_languages.clone() };
+        for l in langs {
+            trending.extend(github_trending(http, &s.trending_since, &l).await);
+        }
+    }
     let rss_futs = join_all(s.rss.iter().map(|u| rss(http, u)));
     let (rss_all, hn, gh) = tokio::join!(rss_futs, hackernews(http, s.hackernews_top), github(http, s.github_new_repos, s.github_days, gh_token));
-    let mut all: Vec<Candidate> = rss_all.into_iter().flatten().collect();
+    let mut all: Vec<Candidate> = trending;
+    all.extend(rss_all.into_iter().flatten());
     all.extend(hn);
     all.extend(gh);
     // bỏ trùng URL
     let mut seen = std::collections::HashSet::new();
     all.retain(|c| !c.title.is_empty() && seen.insert(c.url.clone()));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_trending_row() {
+        let html = r#"<article class="Box-row"><h2 class="h3"><a href="/opendatalab/MinerU"> opendatalab / MinerU </a></h2>
+<p class="col-9"> Turn PDFs into Markdown </p><span itemprop="programmingLanguage">Python</span>
+<a href="/opendatalab/MinerU/stargazers"> 86,612 </a><span class="d-inline-block float-sm-right"> 1,234 stars today </span></article>"#;
+        let v = parse_trending(html);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].url, "https://github.com/opendatalab/MinerU");
+        assert_eq!(v[0].source, TRENDING);
+        assert!(v[0].summary.contains("86,612") && v[0].summary.contains("1,234 sao hôm nay") && v[0].summary.contains("Python"), "{}", v[0].summary);
+    }
 }

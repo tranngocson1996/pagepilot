@@ -70,6 +70,11 @@ enum Cmd {
     },
     /// Thử từng nhà cung cấp AI (miễn phí trước, Claude sau)
     LlmTest,
+    /// Xem các tin mới app đang có (GitHub Trending đứng đầu)
+    Sources {
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+    },
     /// Thử lấy ảnh thật (có watermark) từ 1 link, không tốn AI
     SourceImages {
         #[arg(long)]
@@ -120,6 +125,15 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::TgChatId => return tg_chat_id(&cfg).await,
+        Cmd::Sources { limit } => {
+            let all = sources::collect(&http, &cfg.sources, &cfg.secrets.github_token).await;
+            let trending = all.iter().filter(|c| c.source == sources::TRENDING).count();
+            println!("{} tin, trong đó {trending} repo GitHub Trending ({})\n", all.len(), cfg.sources.trending_since);
+            for c in all.iter().take(limit) {
+                println!("[{}] {}\n    {}\n", c.source, c.title, sources::truncate(&c.summary, 140));
+            }
+            return Ok(());
+        }
         Cmd::SourceImages { url } => {
             let page = media::fetch_source(&url).await?;
             println!("Trang: {} — {} ảnh ứng viên, {} ký tự chữ", page.title.trim(), page.images.len(), page.text.chars().count());
