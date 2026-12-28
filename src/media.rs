@@ -373,6 +373,26 @@ pub fn find_browser(custom: &str) -> Option<PathBuf> {
         let p = PathBuf::from(custom.trim());
         return p.exists().then_some(p);
     }
+    #[cfg(windows)]
+    {
+        let roots = ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"].iter().filter_map(|k| std::env::var(k).ok()).collect::<Vec<_>>();
+        let rels = [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Chromium\Application\chrome.exe",
+        ];
+        for r in &roots {
+            for rel in &rels {
+                let p = PathBuf::from(r).join(rel);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+        return None;
+    }
+    #[allow(unreachable_code)]
     let candidates = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -429,9 +449,13 @@ body{{margin:0;background:#0d1117}}
     let shot = workdir.join("readme.png");
     let _ = std::fs::remove_file(&shot);
     std::fs::write(&html_path, page)?;
+    let file_url = Url::from_file_path(&html_path).map_err(|_| anyhow!("đường dẫn file sai"))?.to_string();
+    let mut cmd = tokio::process::Command::new(browser);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     let status = tokio::time::timeout(
         Duration::from_secs(60),
-        tokio::process::Command::new(browser)
+        cmd
             .args([
                 "--headless=new",
                 "--disable-gpu",
@@ -445,7 +469,7 @@ body{{margin:0;background:#0d1117}}
             // hồ sơ riêng, không đụng trình duyệt của bạn
             .arg(format!("--user-data-dir={}", workdir.join("browser-profile").display()))
             .arg(format!("--screenshot={}", shot.display()))
-            .arg(format!("file://{}", html_path.display()))
+            .arg(&file_url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status(),

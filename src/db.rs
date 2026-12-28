@@ -202,6 +202,40 @@ impl Db {
         Ok(c.query_row(&format!("SELECT {} FROM posts WHERE tg_msg_id=?1", Self::COLS), [msg], Self::row).optional()?)
     }
 
+    /// Danh sách bài (mới trước) dạng JSON cho giao diện
+    pub fn list_posts(&self, limit: i64) -> Result<Vec<serde_json::Value>> {
+        let c = self.0.lock().unwrap();
+        let mut st = c.prepare("SELECT id, source_title, score, status, created_at, COALESCE(llm,'') FROM posts ORDER BY id DESC LIMIT ?1")?;
+        let rows = st
+            .query_map([limit], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "score": r.get::<_, i64>(2)?,
+                    "status": r.get::<_, String>(3)?, "created": r.get::<_, String>(4)?, "llm": r.get::<_, String>(5)?,
+                }))
+            })?
+            .filter_map(|x| x.ok())
+            .collect();
+        Ok(rows)
+    }
+
+    /// Chi tiết 1 bài dạng JSON
+    pub fn post_json(&self, id: i64) -> Result<serde_json::Value> {
+        let c = self.0.lock().unwrap();
+        Ok(c.query_row(
+            "SELECT id, source_title, score, status, created_at, body, COALESCE(sources, source_url), COALESCE(llm,''), COALESCE(rounds,0), COALESCE(fb_id,''), COALESCE(published_at,'') FROM posts WHERE id=?1",
+            [id],
+            |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "score": r.get::<_, i64>(2)?,
+                    "status": r.get::<_, String>(3)?, "created": r.get::<_, String>(4)?, "body": r.get::<_, String>(5)?,
+                    "sources": r.get::<_, String>(6)?.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+                    "llm": r.get::<_, String>(7)?, "rounds": r.get::<_, i64>(8)?, "fb_id": r.get::<_, String>(9)?,
+                    "published_at": r.get::<_, String>(10)?,
+                }))
+            },
+        )?)
+    }
+
     pub fn stats(&self) -> (i64, i64, i64) {
         let c = self.0.lock().unwrap();
         let q = |s: &str| c.query_row(s, [], |r| r.get::<_, i64>(0)).unwrap_or(0);

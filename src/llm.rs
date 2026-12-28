@@ -81,14 +81,18 @@ fn is_local(base_url: &str) -> bool {
 
 /// Đường dẫn CLI `lms` của LM Studio (có sau khi mở LM Studio lần đầu)
 fn lms_cli() -> Option<std::path::PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    let p = std::path::PathBuf::from(home).join(".lmstudio/bin/lms");
+    let bin = dirs::home_dir()?.join(".lmstudio").join("bin");
+    let p = bin.join(if cfg!(windows) { "lms.exe" } else { "lms" });
     p.exists().then_some(p)
 }
 
 async fn run_lms(args: &[&str], secs: u64) -> Result<String> {
     let cli = lms_cli().ok_or_else(|| anyhow!("không thấy lệnh lms (mở LM Studio một lần để cài)"))?;
-    let out = tokio::time::timeout(Duration::from_secs(secs), tokio::process::Command::new(cli).args(args).output())
+    let mut cmd = tokio::process::Command::new(cli);
+    cmd.args(args);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: không bật cửa sổ đen trên Windows
+    let out = tokio::time::timeout(Duration::from_secs(secs), cmd.output())
         .await
         .map_err(|_| anyhow!("lms {} quá lâu", args.join(" ")))??;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

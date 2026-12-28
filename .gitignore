@@ -4,3 +4,4 @@ data/
 dist/
 /pagepilot
 .DS_Store
+desktop/src-tauri/gen/

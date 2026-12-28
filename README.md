@@ -12,7 +12,23 @@ Gom tin (RSS · Hacker News · GitHub repo mới)
   → Đăng lên Facebook Page
 ```
 
-## App macOS
+## App desktop (macOS + Windows) — Tauri
+
+Cùng một bộ giao diện cho cả Mac và Windows, nằm trong `desktop/`:
+- `desktop/src-tauri`: app Tauri 2, gọi thẳng thư viện lõi `pagepilot` (không chạy chương trình con).
+- `desktop/ui`: giao diện HTML/CSS/JS thuần (không cần Node), giữ design system đỏ.
+- Đóng cửa sổ thì app vẫn chạy nền (lịch đăng, bot Telegram). Có icon trên thanh menu/khay hệ thống và tuỳ chọn mở khi đăng nhập.
+- Dữ liệu dùng chung với bản dòng lệnh: macOS `~/Library/Application Support/PagePilot`, Windows `%APPDATA%\PagePilot`.
+
+Build trên máy:
+```
+cargo install tauri-cli --version '^2'
+cd desktop/src-tauri && cargo tauri build          # macOS → .app + .dmg ; Windows → .msi + .exe
+```
+Build tự động: GitHub → Actions → **Build desktop app** → Run workflow (hoặc đẩy tag `v*`), tải file ở mục Artifacts.
+App chưa ký chứng chỉ: Windows bấm *More info → Run anyway*, macOS chuột phải → *Open* lần đầu.
+
+## App macOS (SwiftUI, bản cũ)
 
 ```
 macos/build-app.sh --install     # build lõi Rust + giao diện SwiftUI → /Applications/PagePilot.app

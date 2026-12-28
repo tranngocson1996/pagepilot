@@ -26,6 +26,19 @@ impl Tg {
         Ok(v["result"].clone())
     }
 
+    /// Chờ người dùng nhắn bot (vd /start) → (chat_id, tên). Dùng get_updates long-poll.
+    pub async fn wait_chat_id(&self) -> Result<(i64, String)> {
+        loop {
+            for u in self.get_updates(0).await? {
+                if let Some(chat) = u["message"]["chat"].as_object() {
+                    let id = chat.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let name = chat.get("first_name").or(chat.get("title")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    return Ok((id, name));
+                }
+            }
+        }
+    }
+
     pub async fn get_me(&self) -> Result<Value> {
         self.call("getMe", json!({})).await
     }

@@ -9,6 +9,7 @@ anyhow = "1"
 base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
+dirs = "5"
 feed-rs = "2"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
@@ -23,6 +24,17 @@ tokio = { version = "1", features = ["full"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace]
+members = [".", "desktop/src-tauri"]
+
+[lib]
+name = "pagepilot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pagepilot"
+path = "src/main.rs"
 
 [profile.release]
 opt-level = 3

@@ -132,6 +132,39 @@ impl Fb {
     }
 }
 
+/// Đổi user token ngắn hạn → danh sách page {id, name, token} (token page không hết hạn)
+pub async fn list_pages(http: &reqwest::Client, version: &str, app_id: &str, app_secret: &str, user_token: &str) -> Result<Vec<Value>> {
+    let base = format!("https://graph.facebook.com/{version}");
+    let v: Value = http
+        .get(format!("{base}/oauth/access_token"))
+        .query(&[("grant_type", "fb_exchange_token"), ("client_id", app_id), ("client_secret", app_secret), ("fb_exchange_token", user_token)])
+        .send()
+        .await?
+        .json()
+        .await?;
+    Fb::check(&v)?;
+    let long_user = v["access_token"].as_str().unwrap_or_default().to_string();
+    let pages: Value = http
+        .get(format!("{base}/me/accounts"))
+        .query(&[("access_token", long_user.as_str()), ("fields", "id,name,access_token")])
+        .send()
+        .await?
+        .json()
+        .await?;
+    Fb::check(&pages)?;
+    let list: Vec<Value> = pages["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|p| serde_json::json!({"id": p["id"], "name": p["name"], "token": p["access_token"]}))
+        .collect();
+    if list.is_empty() {
+        bail!("Không thấy Page nào. Kiểm tra quyền pages_show_list / pages_manage_posts khi tạo token (Page thuộc Business portfolio thì thêm business_management).");
+    }
+    Ok(list)
+}
+
 /// Đổi user token ngắn hạn → token Page không hết hạn, in ra để dán vào config.
 pub async fn exchange_tokens(http: &reqwest::Client, version: &str, app_id: &str, app_secret: &str, user_token: &str, json: bool) -> Result<()> {
     let base = format!("https://graph.facebook.com/{version}");

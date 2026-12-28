@@ -1,8 +1,11 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Deserialize, Clone)]
+/// Cấu hình mặc định cho lần chạy đầu (giống config.example.toml)
+pub const DEFAULT_TOML: &str = include_str!("../config.example.toml");
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Config {
     pub page: Page,
     #[serde(default)]
@@ -20,7 +23,7 @@ pub struct Config {
     pub llm: Vec<LlmProvider>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct LlmProvider {
     pub name: String,
     pub base_url: String,
@@ -33,7 +36,7 @@ pub struct LlmProvider {
     pub enabled: bool,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Page {
     pub name: String,
     pub niche: String,
@@ -80,7 +83,7 @@ pub struct Page {
     pub hashtags: bool,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(default)]
 pub struct Models {
     pub picker: String,
@@ -106,7 +109,7 @@ impl Default for Models {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Sources {
     #[serde(default)]
     pub rss: Vec<String>,
@@ -145,7 +148,7 @@ impl Default for Sources {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(default)]
 pub struct ImageCfg {
     /// "dark" | "light" | "bold"
@@ -198,19 +201,19 @@ impl Default for ImageCfg {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Facebook {
     pub page_id: String,
     #[serde(default = "d_graph")]
     pub graph_version: String,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Telegram {
     pub chat_id: i64,
 }
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct Secrets {
     #[serde(default)]
     pub anthropic_api_key: String,
@@ -272,10 +275,58 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Đọc cấu hình; chưa có file thì tạo cấu hình mặc định
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if path.exists() {
+            return Self::load(path);
+        }
+        let cfg: Config = toml::from_str(DEFAULT_TOML)?;
+        cfg.save(path)?;
+        Ok(cfg)
+    }
+
+    /// Ghi cấu hình ra TOML (quyền chỉ chủ máy đọc được trên macOS/Linux)
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = format!("# Tạo bởi PagePilot — sửa trong app\n{}", toml::to_string_pretty(self)?);
+        std::fs::write(path, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
     pub fn style_examples(&self, base: &Path) -> String {
         match &self.page.examples_file {
             Some(f) => std::fs::read_to_string(base.join(f)).unwrap_or_default(),
             None => String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_then_load_roundtrip() {
+        let mut cfg: Config = toml::from_str(DEFAULT_TOML).unwrap();
+        cfg.page.name = "Trang \"thử\" nghiệm".into();
+        cfg.page.voice = "Dòng 1\nDòng 2".into();
+        cfg.llm.push(LlmProvider { name: "Gemini".into(), base_url: "https://x/v1".into(), api_key: "k".into(), model: "auto".into(), enabled: true });
+        let dir = std::env::temp_dir().join(format!("pp-cfg-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        cfg.save(&path).unwrap();
+        let back = Config::load(&path).unwrap();
+        assert_eq!(back.page.name, cfg.page.name);
+        assert_eq!(back.page.voice, cfg.page.voice);
+        assert_eq!(back.llm.len(), 1);
+        assert_eq!(back.sources.rss, cfg.sources.rss);
+        assert_eq!(back.page.batch_time, cfg.page.batch_time);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

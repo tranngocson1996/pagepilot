@@ -13,6 +13,9 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// HTTP client dùng chung (để app desktop không phải tự khai báo reqwest)
+pub type Http = reqwest::Client;
+
 pub struct App {
     pub cfg: Config,
     pub base_dir: PathBuf,
