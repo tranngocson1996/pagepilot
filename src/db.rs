@@ -17,6 +17,15 @@ pub struct Post {
     pub score: i64,
     pub status: String,
     pub tg_msg_id: Option<i64>,
+    /// Các link nguồn, mỗi dòng 1 link
+    pub sources: String,
+}
+
+impl Post {
+    /// Đường dẫn ảnh (bài có thể nhiều ảnh, lưu mỗi dòng 1 đường dẫn)
+    pub fn images(&self) -> Vec<std::path::PathBuf> {
+        self.image_path.lines().filter(|l| !l.trim().is_empty()).map(std::path::PathBuf::from).collect()
+    }
 }
 
 fn now() -> String {
@@ -36,6 +45,9 @@ impl Db {
                 body TEXT, image_path TEXT, score INTEGER, rounds INTEGER,
                 status TEXT, fb_id TEXT, tg_msg_id INTEGER, published_at TEXT);",
         )?;
+        // cột thêm ở bản sau — lỗi "duplicate column" khi đã có thì bỏ qua
+        let _ = c.execute("ALTER TABLE posts ADD COLUMN sources TEXT", []);
+        let _ = c.execute("ALTER TABLE posts ADD COLUMN llm TEXT", []);
         Ok(Self(Mutex::new(c)))
     }
 
@@ -77,12 +89,12 @@ impl Db {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn insert_post(&self, source_url: &str, source_title: &str, angle: &str, notes: &str, body: &str, image: &str, score: i64, rounds: u32) -> Result<i64> {
+    pub fn insert_post(&self, source_url: &str, source_title: &str, angle: &str, notes: &str, body: &str, image: &str, score: i64, rounds: u32, sources: &str, llm: &str) -> Result<i64> {
         let c = self.0.lock().unwrap();
         c.execute(
-            "INSERT INTO posts(created_at,source_url,source_title,angle,notes,body,image_path,score,rounds,status)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'draft')",
-            params![now(), source_url, source_title, angle, notes, body, image, score, rounds],
+            "INSERT INTO posts(created_at,source_url,source_title,angle,notes,body,image_path,score,rounds,status,sources,llm)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'draft',?10,?11)",
+            params![now(), source_url, source_title, angle, notes, body, image, score, rounds, sources, llm],
         )?;
         Ok(c.last_insert_rowid())
     }
@@ -136,10 +148,11 @@ impl Db {
             score: r.get(7)?,
             status: r.get(8)?,
             tg_msg_id: r.get(9)?,
+            sources: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
         })
     }
 
-    const COLS: &'static str = "id,source_url,source_title,angle,notes,body,image_path,score,status,tg_msg_id";
+    const COLS: &'static str = "id,source_url,source_title,angle,notes,body,image_path,score,status,tg_msg_id,sources";
 
     pub fn get_post(&self, id: i64) -> Result<Option<Post>> {
         let c = self.0.lock().unwrap();

@@ -115,30 +115,6 @@ fn logo_data_uri(path: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-fn watermark(cfg: &ImageCfg, color: &str) -> String {
-    let text = cfg.watermark_text.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    let op = cfg.watermark_opacity.clamp(0.05, 1.0);
-    let t = esc(text);
-    match cfg.watermark_position.as_str() {
-        "diagonal" => format!(
-            r#"<text x="540" y="675" font-size="76" font-weight="800" fill="{color}" fill-opacity="{:.2}" text-anchor="middle" transform="rotate(-30 540 675)">{t}</text>"#,
-            op * 0.12
-        ),
-        "bottom-left" => format!(r#"<text x="{PAD}" y="1270" font-size="30" font-weight="700" fill="{color}" fill-opacity="{op:.2}">{t}</text>"#),
-        "top-right" => format!(
-            r#"<text x="{}" y="80" font-size="30" font-weight="700" fill="{color}" fill-opacity="{op:.2}" text-anchor="end">{t}</text>"#,
-            W - PAD
-        ),
-        _ => format!(
-            r#"<text x="{}" y="1270" font-size="30" font-weight="700" fill="{color}" fill-opacity="{op:.2}" text-anchor="end">{t}</text>"#,
-            W - PAD
-        ),
-    }
-}
-
 pub fn build_svg(cfg: &ImageCfg, page_name: &str, title: &str, subtitle: &str, source: &str) -> String {
     let pal = palette(cfg);
     let title_px: f32 = match title.chars().count() {
@@ -195,7 +171,7 @@ pub fn build_svg(cfg: &ImageCfg, page_name: &str, title: &str, subtitle: &str, s
     };
 
     // Nguồn ở góc trái dưới (dời lên nếu watermark cũng ở góc trái)
-    let src_y = if cfg.watermark_position == "bottom-left" && !cfg.watermark_text.trim().is_empty() { 1210 } else { 1270 };
+    let src_y = if cfg.watermark_text.trim().is_empty() && cfg.watermark_right.trim().is_empty() { 1270 } else { 1190 };
 
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" font-family="{font}">
@@ -210,7 +186,12 @@ pub fn build_svg(cfg: &ImageCfg, page_name: &str, title: &str, subtitle: &str, s
         c = pal.body,
         mo = pal.muted_opacity,
         src = esc(source),
-        wm = watermark(cfg, &pal.title),
+        wm = {
+            // logo đã nằm ở đầu ảnh tự tạo → không in lần nữa ở góc
+            let mut c = cfg.clone();
+            c.logo_path.clear();
+            crate::media::watermark_svg(&c, W, H)
+        },
     )
 }
 

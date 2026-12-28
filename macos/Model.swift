@@ -36,11 +36,7 @@ struct AppSettings: Codable, Equatable {
     var writerModel = "claude-opus-5-5"
     var judgeModel = "claude-opus-5-5"
     var webFetch = true
-    var rss = """
-    https://techcrunch.com/category/artificial-intelligence/feed/
-    https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
-    https://simonwillison.net/atom/everything/
-    """
+    var rss = AppSettings.defaultRSS
     var hnTop = 30
     var ghRepos = 20
     var ghDays = 7
@@ -68,6 +64,42 @@ struct AppSettings: Codable, Equatable {
     var fbPageName = ""
     var fbPageFollowers: Int?
     var fbPagePicture = ""
+    // AI miễn phí (thử theo thứ tự), Claude là dự phòng
+    var geminiKey = ""
+    var geminiModel = "auto"
+    var groqKey = ""
+    var groqModel = "auto"
+    var openrouterKey = ""
+    var openrouterModel = "auto"
+    var ollamaOn = false
+    var ollamaUrl = "http://localhost:11434/v1"
+    var ollamaModel = "auto"
+    var useClaude = true
+    // Định dạng bài
+    var signature = ""
+    var breakLinks = true
+    var hashtags = false
+    // Ảnh nguồn
+    var imageMode = "source"          // source | card
+    var maxImages = 4
+    var watermarkRight = ""
+    var watermarkTile = true
+
+    static let oldDefaultRSS = """
+    https://techcrunch.com/category/artificial-intelligence/feed/
+    https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
+    https://simonwillison.net/atom/everything/
+    """
+    static let defaultRSS = """
+    https://genk.vn/rss/ai.rss
+    https://tinhte.vn/rss
+    https://vnexpress.net/rss/so-hoa.rss
+    https://the-decoder.com/feed/
+    https://techcrunch.com/category/artificial-intelligence/feed/
+    https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
+    https://feeds.arstechnica.com/arstechnica/technology-lab
+    https://simonwillison.net/atom/everything/
+    """
 }
 
 struct FBPage: Codable, Equatable, Hashable, Identifiable {
@@ -125,6 +157,27 @@ extension AppSettings {
         fbPageName = v(.fbPageName, fbPageName)
         fbPageFollowers = (try? c.decodeIfPresent(Int.self, forKey: .fbPageFollowers)) ?? nil
         fbPagePicture = v(.fbPagePicture, fbPagePicture)
+        geminiKey = v(.geminiKey, geminiKey)
+        geminiModel = v(.geminiModel, geminiModel)
+        groqKey = v(.groqKey, groqKey)
+        groqModel = v(.groqModel, groqModel)
+        openrouterKey = v(.openrouterKey, openrouterKey)
+        openrouterModel = v(.openrouterModel, openrouterModel)
+        ollamaOn = v(.ollamaOn, ollamaOn)
+        ollamaUrl = v(.ollamaUrl, ollamaUrl)
+        ollamaModel = v(.ollamaModel, ollamaModel)
+        useClaude = v(.useClaude, useClaude)
+        signature = v(.signature, signature)
+        breakLinks = v(.breakLinks, breakLinks)
+        hashtags = v(.hashtags, hashtags)
+        imageMode = v(.imageMode, imageMode)
+        maxImages = v(.maxImages, maxImages)
+        watermarkRight = v(.watermarkRight, watermarkRight)
+        watermarkTile = v(.watermarkTile, watermarkTile)
+        // nâng cấp: danh sách RSS mặc định cũ → mới (thêm báo công nghệ Việt)
+        if rss.trimmingCharacters(in: .whitespacesAndNewlines) == AppSettings.oldDefaultRSS.trimmingCharacters(in: .whitespacesAndNewlines) {
+            rss = AppSettings.defaultRSS
+        }
     }
 }
 
@@ -139,6 +192,19 @@ private func q(_ s: String) -> String {
 private func arr(_ xs: [String]) -> String { "[" + xs.map(q).joined(separator: ", ") + "]" }
 
 extension AppSettings {
+    /// Các nhà AI miễn phí theo thứ tự ưu tiên
+    func llmToml() -> String {
+        var rows: [(String, String, String, String)] = []
+        let t = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if !t(geminiKey).isEmpty { rows.append(("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", t(geminiKey), t(geminiModel))) }
+        if !t(groqKey).isEmpty { rows.append(("Groq", "https://api.groq.com/openai/v1", t(groqKey), t(groqModel))) }
+        if !t(openrouterKey).isEmpty { rows.append(("OpenRouter", "https://openrouter.ai/api/v1", t(openrouterKey), t(openrouterModel))) }
+        if ollamaOn { rows.append(("Ollama", t(ollamaUrl), "", t(ollamaModel))) }
+        return rows.map { r in
+            "\n[[llm]]\nname = \(q(r.0))\nbase_url = \(q(r.1))\napi_key = \(q(r.2))\nmodel = \(q(r.3.isEmpty ? "auto" : r.3))\n"
+        }.joined()
+    }
+
     func toml() -> String {
         let times = postTimes.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let feeds = rss.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -156,7 +222,10 @@ extension AppSettings {
         posts_per_day = \(postsPerDay)
         window_start = \(q(windowStart))
         window_end = \(q(windowEnd))
-        min_gap_minutes = \(minGap)\(styleExamples.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\nexamples_file = \"style_examples.md\"")
+        min_gap_minutes = \(minGap)
+        signature = \(q(signature))
+        break_links = \(breakLinks)
+        hashtags = \(hashtags)\(styleExamples.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\nexamples_file = \"style_examples.md\"")
         auto_publish = \(autoPublish)
         min_score = \(minScore)
         max_rounds = \(maxRounds)
@@ -167,6 +236,7 @@ extension AppSettings {
         judge = \(q(judgeModel))
         research_with_web_fetch = \(webFetch)
         humanize_pass = \(humanizePass)
+        use_claude = \(useClaude)
 
         [sources]
         rss = \(arr(feeds))
@@ -180,6 +250,10 @@ extension AppSettings {
         watermark_position = \(q(watermarkPosition))
         watermark_opacity = \(String(format: "%.2f", watermarkOpacity))
         logo_path = \(q(logoPath))
+        mode = \(q(imageMode))
+        max_images = \(maxImages)
+        watermark_right = \(q(watermarkRight))
+        watermark_tile = \(watermarkTile)
         font_family = "Arial, Helvetica, DejaVu Sans, Noto Sans, sans-serif"
         bg_from = \(q(bgFrom))
         bg_to = \(q(bgTo))
@@ -198,7 +272,7 @@ extension AppSettings {
         telegram_bot_token = \(q(telegramToken.trimmingCharacters(in: .whitespacesAndNewlines)))
         facebook_page_token = \(q(fbToken.trimmingCharacters(in: .whitespacesAndNewlines)))
         github_token = \(q(githubToken.trimmingCharacters(in: .whitespacesAndNewlines)))
-
+        \(llmToml())
         """
     }
 }
@@ -250,6 +324,7 @@ final class Runner: ObservableObject {
     @Published var busyTask: String?
     @Published var lastPostText = ""
     @Published var lastPostImage: NSImage?
+    @Published var lastPostImages: [NSImage] = []
     @Published var lastPostScore: Int?
     @Published var stats = Stats()
     @Published var posts: [PostRow] = []
@@ -440,14 +515,15 @@ final class Runner: ObservableObject {
             let tail = out[r.lowerBound...]
             let lines = tail.split(separator: "\n", omittingEmptySubsequences: false)
             var body: [Substring] = []
-            var img: String?
+            var imgs: [String] = []
             for l in lines.dropFirst() {
-                if l.hasPrefix("Ảnh: ") { img = String(l.dropFirst(5)); break }
-                body.append(l)
+                if l.hasPrefix("Ảnh: ") { imgs.append(String(l.dropFirst(5))); continue }
+                if imgs.isEmpty { body.append(l) }
             }
             Runner.shared.lastPostScore = lines.first.flatMap { $0.firstMatch(of: /(\d+) điểm/) }.flatMap { Int($0.1) }
             Runner.shared.lastPostText = body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if let img { Runner.shared.lastPostImage = NSImage(contentsOfFile: img) }
+            Runner.shared.lastPostImages = imgs.compactMap { NSImage(contentsOfFile: $0) }
+            Runner.shared.lastPostImage = Runner.shared.lastPostImages.first
         }
     }
 
@@ -455,7 +531,6 @@ final class Runner: ObservableObject {
         runTask("Ảnh mẫu", ["preview-image"]) { _ in
             let img = NSImage(contentsOf: supportDir.appendingPathComponent("data/preview.png"))
             Runner.shared.sampleImage = img
-            Runner.shared.lastPostImage = img
         }
     }
 }
@@ -571,6 +646,11 @@ enum Schedule {
 
 extension AppSettings {
     var hasClaude: Bool { !anthropicKey.trimmingCharacters(in: .whitespaces).isEmpty }
+    var hasFreeAI: Bool {
+        [geminiKey, groqKey, openrouterKey].contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty } || ollamaOn
+    }
+    /// Có AI để viết bài (miễn phí hoặc Claude)
+    var hasAI: Bool { hasFreeAI || (hasClaude && useClaude) }
     var hasTelegram: Bool { !telegramToken.trimmingCharacters(in: .whitespaces).isEmpty && Int64(telegramChatId.trimmingCharacters(in: .whitespaces)) != nil }
     var hasFacebook: Bool { !fbPageId.trimmingCharacters(in: .whitespaces).isEmpty && !fbToken.trimmingCharacters(in: .whitespaces).isEmpty }
 }

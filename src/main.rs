@@ -3,6 +3,8 @@ mod config;
 mod db;
 mod facebook;
 mod image;
+mod llm;
+mod media;
 mod pipeline;
 mod schedule;
 mod sources;
@@ -54,6 +56,8 @@ enum Cmd {
     FbPageInfo,
     /// Xem lịch đăng hôm nay (tạo lịch ngẫu nhiên nếu chưa có)
     Plan,
+    /// Thử từng nhà cung cấp AI (miễn phí trước, Claude sau)
+    LlmTest,
     /// Thử dựng ảnh không tốn API: data/preview.png
     PreviewImage {
         #[arg(long, default_value = "Repo mới giúp bạn tự động hoá Excel bằng AI")]
@@ -111,7 +115,7 @@ async fn main() -> Result<()> {
             std::fs::create_dir_all(base_dir.join("data"))?;
             let app = Arc::new(App {
                 db: db::Db::open(&base_dir.join("data/pagepilot.db"))?,
-                claude: claude::Claude::new(cfg.secrets.anthropic_api_key.clone()),
+                llm: llm::Llm::new(cfg.secrets.anthropic_api_key.clone(), cfg.models.use_claude, cfg.llm.clone()),
                 tg: telegram::Tg::new(&cfg.secrets.telegram_bot_token, cfg.telegram.chat_id),
                 fb: facebook::Fb::new(http.clone(), &cfg.facebook.graph_version, &cfg.facebook.page_id, &cfg.secrets.facebook_page_token),
                 http,
@@ -121,6 +125,15 @@ async fn main() -> Result<()> {
             });
             match cmd {
                 Cmd::Check => check(&app).await,
+                Cmd::LlmTest => {
+                    for (name, line) in app.llm.test_all().await {
+                        println!("{name:<12} {line}");
+                    }
+                    if app.cfg.models.use_claude && !app.cfg.secrets.anthropic_api_key.is_empty() {
+                        println!("Claude       (dự phòng khi các nhà trên hết lượt)");
+                    }
+                    Ok(())
+                }
                 Cmd::Plan => {
                     println!("Lịch hôm nay: {}", schedule::today_summary(&app.db, &app.cfg.page));
                     println!("Lượt tới:     {}", schedule::next_slot(&app.db, &app.cfg.page).unwrap_or("-".into()));
@@ -130,7 +143,10 @@ async fn main() -> Result<()> {
                 Cmd::DryRun => {
                     let id = pipeline::generate(&app).await?;
                     let p = app.db.get_post(id)?.context("không thấy bài")?;
-                    println!("\n===== BÀI #{} · {} điểm =====\n{}\n\nẢnh: {}", p.id, p.score, p.body, p.image_path);
+                    println!("\n===== BÀI #{} · {} điểm =====\n{}\n", p.id, p.score, p.body);
+                    for img in p.images() {
+                        println!("Ảnh: {}", img.display());
+                    }
                     Ok(())
                 }
                 _ => run(app).await,
@@ -140,13 +156,13 @@ async fn main() -> Result<()> {
 }
 
 async fn check(app: &App) -> Result<()> {
-    print!("Claude …… ");
+    print!("AI ……… ");
     match app
-        .claude
+        .llm
         .ask(claude::Ask { model: &app.cfg.models.writer, system: "Trả lời đúng 1 từ.", user: "Nói: OK".into(), effort: "low", schema: None, tools: None })
         .await
     {
-        Ok(t) => println!("✅ {}", t.trim()),
+        Ok(a) => println!("✅ {} trả lời: {}", a.provider, a.text.trim().chars().take(20).collect::<String>()),
         Err(e) => println!("❌ {e:#}"),
     }
     print!("Telegram …… ");

@@ -1,0 +1,357 @@
+//! Đọc bài nguồn (chữ + ảnh thật), tải ảnh, đóng watermark kiểu
+//! "@tenpage" góc trái dưới + "Fb Tên Page" góc phải dưới + chữ mờ phủ khắp ảnh.
+use crate::config::ImageCfg;
+use anyhow::{anyhow, Result};
+use base64::Engine;
+use image::GenericImageView;
+use reqwest::Url;
+use resvg::{tiny_skia, usvg};
+use scraper::{Html, Selector};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+#[derive(Debug, Default, Clone)]
+pub struct SourcePage {
+    pub url: String,
+    pub title: String,
+    pub site: String,
+    pub text: String,
+    pub images: Vec<String>,
+}
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(UA)
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap()
+}
+
+fn sel(s: &str) -> Selector {
+    Selector::parse(s).unwrap()
+}
+
+fn meta(doc: &Html, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        for q in [format!("meta[property=\"{k}\"]"), format!("meta[name=\"{k}\"]")] {
+            if let Some(v) = doc.select(&sel(&q)).find_map(|e| e.value().attr("content")) {
+                if !v.trim().is_empty() {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_junk_image(u: &str) -> bool {
+    let l = u.to_lowercase();
+    l.ends_with(".svg")
+        || l.starts_with("data:")
+        || ["logo", "icon", "avatar", "sprite", "pixel", "badge", "emoji", "gravatar", "spinner", "placeholder", "/ads/", "doubleclick", "shields.io", "badge.fury"]
+            .iter()
+            .any(|k| l.contains(k))
+}
+
+/// Đọc 1 trang: tiêu đề, đoạn văn chính, danh sách ảnh (ảnh đại diện trước, rồi ảnh trong bài)
+pub async fn fetch_source(url: &str) -> Result<SourcePage> {
+    let client = http();
+    let base = Url::parse(url)?;
+
+    // GitHub: đọc README thô cho chắc
+    if base.host_str() == Some("github.com") {
+        let parts: Vec<&str> = base.path().trim_matches('/').split('/').collect();
+        if parts.len() >= 2 {
+            let mut page = fetch_html(&client, url, &base).await.unwrap_or_default();
+            for branch in ["HEAD", "main", "master"] {
+                let raw = format!("https://raw.githubusercontent.com/{}/{}/{branch}/README.md", parts[0], parts[1]);
+                if let Ok(r) = client.get(&raw).send().await {
+                    if r.status().is_success() {
+                        let md = r.text().await.unwrap_or_default();
+                        page.images.extend(readme_images(&md, parts[0], parts[1], branch));
+                        page.text = md.chars().take(7000).collect();
+                        break;
+                    }
+                }
+            }
+            page.url = url.to_string();
+            dedup(&mut page.images);
+            return Ok(page);
+        }
+    }
+    let mut page = fetch_html(&client, url, &base).await?;
+    dedup(&mut page.images);
+    Ok(page)
+}
+
+fn dedup(v: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|x| seen.insert(x.split('?').next().unwrap_or(x).to_string()));
+}
+
+fn readme_images(md: &str, owner: &str, repo: &str, branch: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut push = |src: &str| {
+        let src = src.trim();
+        if src.is_empty() || is_junk_image(src) {
+            return;
+        }
+        let full = if src.starts_with("http") {
+            src.to_string()
+        } else {
+            format!("https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{}", src.trim_start_matches("./").trim_start_matches('/'))
+        };
+        out.push(full);
+    };
+    // ![alt](src)
+    let mut rest = md;
+    while let Some(i) = rest.find("![") {
+        rest = &rest[i + 2..];
+        if let Some(j) = rest.find("](") {
+            let after = &rest[j + 2..];
+            if let Some(k) = after.find(')') {
+                push(after[..k].split_whitespace().next().unwrap_or(""));
+            }
+        }
+    }
+    // <img src="...">
+    let doc = Html::parse_fragment(md);
+    for e in doc.select(&sel("img")) {
+        if let Some(s) = e.value().attr("src") {
+            push(s);
+        }
+    }
+    out.truncate(6);
+    out
+}
+
+async fn fetch_html(client: &reqwest::Client, url: &str, base: &Url) -> Result<SourcePage> {
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("HTTP {}", resp.status()));
+    }
+    let html = resp.text().await?;
+    let doc = Html::parse_document(&html);
+    let mut page = SourcePage { url: url.to_string(), ..Default::default() };
+    page.title = meta(&doc, &["og:title", "twitter:title"])
+        .or_else(|| doc.select(&sel("title")).next().map(|t| t.text().collect::<String>()))
+        .unwrap_or_default();
+    page.site = meta(&doc, &["og:site_name"]).unwrap_or_else(|| base.host_str().unwrap_or("").trim_start_matches("www.").to_string());
+    if let Some(og) = meta(&doc, &["og:image", "og:image:url", "twitter:image", "twitter:image:src"]) {
+        if let Ok(u) = base.join(&og) {
+            page.images.push(u.to_string());
+        }
+    }
+    // vùng nội dung chính
+    let root = ["article", "main", "[itemprop=articleBody]", ".post-content", ".entry-content", "body"]
+        .iter()
+        .find_map(|q| doc.select(&sel(q)).next());
+    if let Some(root) = root {
+        let mut paras = vec![];
+        for p in root.select(&sel("p, h2, h3, li, pre")) {
+            let t = p.text().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+            if t.chars().count() > 30 {
+                paras.push(t);
+            }
+        }
+        page.text = paras.join("\n").chars().take(7000).collect();
+        for img in root.select(&sel("img")) {
+            let v = img.value();
+            let src = v.attr("data-src").or(v.attr("data-original")).or(v.attr("src")).unwrap_or("");
+            // ảnh quá nhỏ theo thuộc tính width → bỏ
+            if v.attr("width").and_then(|w| w.trim_end_matches("px").parse::<u32>().ok()).is_some_and(|w| w < 300) {
+                continue;
+            }
+            if src.is_empty() || is_junk_image(src) {
+                continue;
+            }
+            if let Ok(u) = base.join(src) {
+                page.images.push(u.to_string());
+            }
+            if page.images.len() >= 10 {
+                break;
+            }
+        }
+    }
+    if page.text.is_empty() {
+        page.text = meta(&doc, &["og:description", "description"]).unwrap_or_default();
+    }
+    Ok(page)
+}
+
+/// Tải ảnh, bỏ ảnh nhỏ/lạ, giữ tối đa `max`
+pub async fn download_images(urls: &[String], max: usize) -> Vec<image::DynamicImage> {
+    let client = http();
+    let mut out = vec![];
+    for u in urls {
+        if out.len() >= max {
+            break;
+        }
+        let Ok(resp) = client.get(u).send().await else { continue };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes().await else { continue };
+        if bytes.len() > 15_000_000 {
+            continue;
+        }
+        let Ok(img) = image::load_from_memory(&bytes) else { continue };
+        let (w, h) = img.dimensions();
+        // bỏ ảnh nhỏ hoặc quá dẹt (banner, thanh ngang)
+        if w < 480 || h < 270 || (w as f32 / h as f32) > 3.2 || (h as f32 / w as f32) > 3.2 {
+            continue;
+        }
+        out.push(img);
+    }
+    out
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Lớp watermark SVG cho khung w×h (dùng chung cho ảnh nguồn và ảnh tự tạo)
+pub fn watermark_svg(cfg: &ImageCfg, w: u32, h: u32) -> String {
+    let fs = (w as f32 * 0.042).clamp(20.0, 64.0);
+    let pad = (w as f32 * 0.03).max(14.0);
+    let y = h as f32 - pad;
+    let stroke = (fs * 0.14).max(2.0);
+    let style = format!(
+        r##"font-size="{fs:.0}" font-weight="800" fill="#ffffff" stroke="#000000" stroke-opacity="0.75" stroke-width="{stroke:.1}" paint-order="stroke" stroke-linejoin="round""##
+    );
+    let mut out = String::new();
+    let left = cfg.watermark_text.trim();
+    let right = cfg.watermark_right.trim();
+    if cfg.watermark_tile && !(left.is_empty() && right.is_empty()) {
+        let t = esc(if left.is_empty() { right } else { left });
+        let tfs = (w as f32 * 0.035).clamp(16.0, 48.0);
+        let step_x = (w as f32 / 3.0).max(200.0);
+        let step_y = (h as f32 / 5.0).max(120.0);
+        let op = (cfg.watermark_opacity * 0.22).clamp(0.05, 0.25);
+        let mut yy = step_y * 0.6;
+        let mut row = 0;
+        while yy < h as f32 {
+            let mut xx = if row % 2 == 0 { 0.0 } else { step_x / 2.0 };
+            while xx < w as f32 {
+                out += &format!(
+                    r##"<text x="{xx:.0}" y="{yy:.0}" font-size="{tfs:.0}" font-weight="700" fill="#ffffff" fill-opacity="{op:.2}" transform="rotate(-20 {xx:.0} {yy:.0})">{t}</text>"##
+                );
+                xx += step_x;
+            }
+            yy += step_y;
+            row += 1;
+        }
+    }
+    if !left.is_empty() {
+        out += &format!(r#"<text x="{pad:.0}" y="{y:.0}" {style}>{}</text>"#, esc(left));
+    }
+    if !right.is_empty() {
+        out += &format!(r#"<text x="{:.0}" y="{y:.0}" text-anchor="end" {style}>{}</text>"#, w as f32 - pad, esc(right));
+    }
+    if let Some(uri) = logo_uri(&cfg.logo_path) {
+        let lw = (w as f32 * 0.16).clamp(60.0, 240.0);
+        out += &format!(
+            r#"<image href="{uri}" x="{:.0}" y="{pad:.0}" width="{lw:.0}" height="{lw:.0}" opacity="0.9" preserveAspectRatio="xMaxYMin meet"/>"#,
+            w as f32 - pad - lw
+        );
+    }
+    out
+}
+
+fn logo_uri(path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(path.trim()).ok()?;
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" } else { "image/jpeg" };
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+fn fontdb() -> std::sync::Arc<usvg::fontdb::Database> {
+    use std::sync::OnceLock;
+    static DB: OnceLock<std::sync::Arc<usvg::fontdb::Database>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        std::sync::Arc::new(db)
+    })
+    .clone()
+}
+
+/// Đóng watermark lên ảnh thật, lưu JPEG (nhẹ, Facebook nhận tốt)
+pub fn stamp(img: &image::DynamicImage, cfg: &ImageCfg, font_family: &str, out: &Path) -> Result<()> {
+    let img = if img.width() > 1600 { img.resize(1600, 1600 * 4, image::imageops::FilterType::Lanczos3) } else { img.clone() };
+    let (w, h) = img.dimensions();
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+    let uri = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" font-family="{}"><image href="{uri}" x="0" y="0" width="{w}" height="{h}"/>{}</svg>"#,
+        esc(font_family),
+        watermark_svg(cfg, w, h)
+    );
+    let mut opt = usvg::Options::default();
+    opt.fontdb = fontdb();
+    let tree = usvg::Tree::from_str(&svg, &opt)?;
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow!("không tạo được ảnh"))?;
+    resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
+    let rgba = image::RgbaImage::from_raw(w, h, pixmap.data().to_vec()).ok_or_else(|| anyhow!("lỗi chuyển ảnh"))?;
+    let rgb = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
+    let mut f = std::fs::File::create(out)?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 88);
+    enc.encode_image(&rgb)?;
+    Ok(())
+}
+
+/// Ảnh thật cho bài: tải từ các trang nguồn, đóng watermark, trả về đường dẫn
+pub async fn source_images(pages: &[SourcePage], cfg: &ImageCfg, font_family: &str, dir: &Path, stem: &str) -> Vec<PathBuf> {
+    let mut urls = vec![];
+    // xen kẽ: ảnh chính của từng nguồn trước, rồi ảnh phụ
+    let max_len = pages.iter().map(|p| p.images.len()).max().unwrap_or(0);
+    for i in 0..max_len {
+        for p in pages {
+            if let Some(u) = p.images.get(i) {
+                urls.push(u.clone());
+            }
+        }
+    }
+    dedup(&mut urls);
+    let imgs = download_images(&urls, cfg.max_images.max(1)).await;
+    let mut out = vec![];
+    for (i, img) in imgs.iter().enumerate() {
+        let path = dir.join(format!("{stem}-{}.jpg", i + 1));
+        match stamp(img, cfg, font_family, &path) {
+            Ok(()) => out.push(path),
+            Err(e) => tracing::warn!("Không đóng được watermark: {e:#}"),
+        }
+    }
+    out
+}
+
+/// "https://www.youtube.com/watch?v=x" → "https://www. youtube. com/watch?v=x" (Facebook không nhận là link)
+pub fn break_link(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
+    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
+    format!("{scheme}://{}{path}", host.split('.').collect::<Vec<_>>().join(". "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breaks_links_like_sample() {
+        assert_eq!(break_link("https://www.youtube.com/watch?v=VeMA9WGKxOg"), "https://www. youtube. com/watch?v=VeMA9WGKxOg");
+        assert_eq!(break_link("https://nghien.ai/viec-lam"), "https://nghien. ai/viec-lam");
+    }
+
+    #[test]
+    fn readme_imgs() {
+        let md = "# X\n![demo](./docs/demo.png)\n![badge](https://img.shields.io/x.svg)\n<img src=\"https://example.com/shot.jpg\" width=\"600\">";
+        let v = readme_images(md, "o", "r", "main");
+        assert_eq!(v, vec!["https://raw.githubusercontent.com/o/r/main/docs/demo.png", "https://example.com/shot.jpg"]);
+    }
+}

@@ -23,15 +23,55 @@ impl Fb {
         Ok(())
     }
 
-    /// Đăng ảnh + nội dung lên Page. Trả về post id.
-    pub async fn post_photo(&self, image: &Path, message: &str) -> Result<String> {
+    async fn upload_photo(&self, image: &Path, message: Option<&str>) -> Result<Value> {
         let bytes = tokio::fs::read(image).await?;
-        let form = Form::new()
-            .text("message", message.to_string())
+        let mime = if image.extension().is_some_and(|e| e == "png") { "image/png" } else { "image/jpeg" };
+        let mut form = Form::new()
             .text("access_token", self.token.clone())
-            .part("source", Part::bytes(bytes).file_name("post.png").mime_str("image/png")?);
+            .part("source", Part::bytes(bytes).file_name("photo").mime_str(mime)?);
+        form = match message {
+            Some(m) => form.text("message", m.to_string()),
+            // ảnh tạm, chưa đăng — để gộp vào 1 bài nhiều ảnh
+            None => form.text("published", "false"),
+        };
         let v: Value = self.http.post(format!("{}/{}/photos", self.base, self.page_id)).multipart(form).send().await?.json().await?;
         Self::check(&v)?;
+        Ok(v)
+    }
+
+    /// Đăng bài 1 hoặc nhiều ảnh. Trả về post id.
+    pub async fn post_photos(&self, images: &[std::path::PathBuf], message: &str) -> Result<String> {
+        match images {
+            [] => {
+                let v: Value = self
+                    .http
+                    .post(format!("{}/{}/feed", self.base, self.page_id))
+                    .form(&[("message", message), ("access_token", self.token.as_str())])
+                    .send()
+                    .await?
+                    .json()
+                    .await?;
+                Self::check(&v)?;
+                Ok(v["id"].as_str().unwrap_or("").to_string())
+            }
+            [one] => self.post_photo(one, message).await,
+            many => {
+                let mut params: Vec<(String, String)> = vec![("message".into(), message.into()), ("access_token".into(), self.token.clone())];
+                for (i, img) in many.iter().take(10).enumerate() {
+                    let v = self.upload_photo(img, None).await?;
+                    let fbid = v["id"].as_str().unwrap_or("").to_string();
+                    params.push((format!("attached_media[{i}]"), serde_json::json!({"media_fbid": fbid}).to_string()));
+                }
+                let v: Value = self.http.post(format!("{}/{}/feed", self.base, self.page_id)).form(&params).send().await?.json().await?;
+                Self::check(&v)?;
+                Ok(v["id"].as_str().unwrap_or("").to_string())
+            }
+        }
+    }
+
+    /// Đăng 1 ảnh + nội dung lên Page. Trả về post id.
+    pub async fn post_photo(&self, image: &Path, message: &str) -> Result<String> {
+        let v = self.upload_photo(image, Some(message)).await?;
         Ok(v["post_id"].as_str().or(v["id"].as_str()).unwrap_or("").to_string())
     }
 

@@ -56,7 +56,7 @@ struct MenuContent: View {
             Text("Lượt tới: \(next)")
         }
         Button(runner.running ? "Dừng" : "Bắt đầu chạy") { runner.running ? runner.stop() : runner.start() }
-            .disabled(!runner.running && !(store.s.hasClaude && store.s.hasTelegram))
+            .disabled(!runner.running && !(store.s.hasAI && store.s.hasTelegram))
         Divider()
         Button("Mở PagePilot") {
             openWindow(id: "main")

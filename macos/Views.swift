@@ -181,8 +181,8 @@ struct OverviewView: View {
     @EnvironmentObject var store: SettingsStore
     var go: (Screen) -> Void
 
-    private var setupDone: Bool { store.s.hasClaude && store.s.hasTelegram && store.s.hasFacebook && runner.fbIssue == nil }
-    private var canStart: Bool { store.s.hasClaude && store.s.hasTelegram }
+    private var setupDone: Bool { store.s.hasAI && store.s.hasTelegram && store.s.hasFacebook && runner.fbIssue == nil }
+    private var canStart: Bool { store.s.hasAI && store.s.hasTelegram }
 
     var body: some View {
         ScrollView {
@@ -264,9 +264,9 @@ struct OverviewView: View {
     private var setupCard: some View {
         Card {
             Text("Thiết lập").font(.headline)
-            Text("Cần 3 kết nối để app tự vận hành page. Bài thử chỉ cần Claude.")
+            Text("Cần 3 kết nối để app tự vận hành page. Bài thử chỉ cần AI.")
                 .foregroundStyle(.secondary)
-            SetupRow(done: store.s.hasClaude, title: "Claude API key", detail: "Để chọn đề, viết và chấm bài") { go(.settings) }
+            SetupRow(done: store.s.hasAI, title: "AI viết bài", detail: "Key Gemini/Groq miễn phí hoặc Claude") { go(.settings) }
             Divider()
             SetupRow(done: store.s.hasTelegram, title: "Bot Telegram", detail: "Để nhận bài và bấm duyệt") { go(.settings) }
             Divider()
@@ -291,7 +291,7 @@ struct OverviewView: View {
                     runner.dryRun()
                     go(.preview)
                 }
-                .disabled(!store.s.hasClaude)
+                .disabled(!store.s.hasAI)
                 ActionTile(title: "Tạo & gửi duyệt", detail: "Viết 1 bài và gửi qua Telegram ngay", icon: "paperplane") {
                     runner.runTask("Tạo & gửi duyệt", ["once"])
                 }
@@ -438,14 +438,14 @@ struct PreviewView: View {
                         Button("Ảnh mẫu") { runner.previewImage() }
                         Button("Tạo bài thử") { runner.dryRun() }
                             .buttonStyle(.primary)
-                            .disabled(!store.s.hasClaude)
+                            .disabled(!store.s.hasAI)
                     }
                     .disabled(runner.busyTask != nil)
                 }
 
-                if !store.s.hasClaude {
+                if !store.s.hasAI {
                     Card {
-                        Label("Cần Claude API key để tạo bài thử. Điền trong Cài đặt.", systemImage: "key")
+                        Label("Cần key AI (Gemini/Groq miễn phí hoặc Claude) để tạo bài thử. Điền trong Cài đặt.", systemImage: "key")
                             .foregroundStyle(Theme.brandText)
                     }
                 }
@@ -456,7 +456,7 @@ struct PreviewView: View {
                             ProgressView().controlSize(.small)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(busy)…").font(.body.weight(.medium))
-                                Text("Claude đang chọn đề, đọc nguồn, viết và chấm điểm. Thường mất 1–3 phút.")
+                                Text("AI đang chọn đề, đọc nguồn, lấy ảnh, viết và chấm điểm. Thường mất 1–3 phút.")
                                     .font(.callout).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -510,7 +510,9 @@ struct FeedPreview: View {
                 .padding(.horizontal, Theme.Space.lg)
 
             Group {
-                if let img = runner.lastPostImage {
+                if runner.lastPostImages.count > 1 {
+                    PhotoGrid(images: runner.lastPostImages)
+                } else if let img = runner.lastPostImage {
                     Image(nsImage: img).resizable().scaledToFit()
                         .accessibilityLabel("Ảnh minh hoạ của bài")
                 } else {
@@ -522,6 +524,32 @@ struct FeedPreview: View {
             .frame(maxWidth: .infinity)
             .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: Theme.radius, bottomTrailingRadius: Theme.radius))
         }
+    }
+}
+
+/// Bố cục nhiều ảnh giống bảng tin: ảnh đầu lớn, các ảnh sau xếp hàng dưới
+struct PhotoGrid: View {
+    let images: [NSImage]
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(nsImage: images[0]).resizable().scaledToFit()
+            HStack(spacing: 2) {
+                ForEach(Array(images.dropFirst().prefix(3).enumerated()), id: \.offset) { i, img in
+                    Image(nsImage: img).resizable().scaledToFill()
+                        .frame(maxWidth: .infinity, minHeight: 140, maxHeight: 140)
+                        .clipped()
+                        .overlay {
+                            if i == 2 && images.count > 4 {
+                                Text("+\(images.count - 4)").font(.title.bold()).foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.45))
+                            }
+                        }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(images.count) ảnh minh hoạ")
     }
 }
 
@@ -623,11 +651,33 @@ struct SettingsView: View {
             }
 
             Section {
-                SecureField("API key", text: $store.s.anthropicKey, prompt: Text("sk-ant-…"))
-                FieldHelp(text: "Lấy tại console.anthropic.com → API Keys")
-                Toggle("Đọc bài gốc trước khi viết", isOn: $store.s.webFetch)
+                FieldHelp(text: "App thử lần lượt từ trên xuống. Nhà nào hết lượt miễn phí trong ngày thì tự chuyển nhà kế tiếp, cuối cùng mới dùng Claude (trả phí).")
+                SecureField("Gemini (Google AI Studio)", text: $store.s.geminiKey, prompt: Text("Miễn phí: aistudio.google.com → Get API key"))
+                SecureField("Groq", text: $store.s.groqKey, prompt: Text("Miễn phí: console.groq.com → API Keys"))
+                SecureField("OpenRouter", text: $store.s.openrouterKey, prompt: Text("Miễn phí (model :free): openrouter.ai/keys"))
+                Toggle("Ollama trên máy này (offline, không giới hạn)", isOn: $store.s.ollamaOn)
+                if store.s.ollamaOn {
+                    TextField("Địa chỉ Ollama", text: $store.s.ollamaUrl)
+                }
+                DisclosureGroup("Chọn model cụ thể (mặc định: tự chọn)") {
+                    TextField("Model Gemini", text: $store.s.geminiModel, prompt: Text("auto"))
+                    TextField("Model Groq", text: $store.s.groqModel, prompt: Text("auto"))
+                    TextField("Model OpenRouter", text: $store.s.openrouterModel, prompt: Text("auto"))
+                    TextField("Model Ollama", text: $store.s.ollamaModel, prompt: Text("auto"))
+                }
+                SecureField("Claude API key", text: $store.s.anthropicKey, prompt: Text("sk-ant-… (tuỳ chọn, trả phí)"))
+                Toggle("Dùng Claude khi các nhà miễn phí lỗi hoặc hết lượt", isOn: $store.s.useClaude)
+                    .disabled(!store.s.hasAI)
+                HStack {
+                    Button("Kiểm tra AI") { runner.runTask("Kiểm tra AI", ["llm-test"]) }
+                        .disabled(!store.s.hasAI || runner.busyTask != nil)
+                    Spacer()
+                    if !store.s.hasAI {
+                        FieldHelp(text: "Cần ít nhất 1 key để viết bài", isError: true)
+                    }
+                }
             } header: {
-                Label("Claude", systemImage: "sparkles")
+                Label("AI viết bài", systemImage: "sparkles")
             }
 
             Section {
@@ -703,6 +753,16 @@ struct SettingsView: View {
                 TextField("Giọng văn", text: $store.s.voice, axis: .vertical).lineLimit(2...5)
                 TextField("Ngôn ngữ", text: $store.s.language)
                 TextField("Độ dài bài", text: $store.s.postLength)
+                HStack {
+                    TextField("Chữ ký giữa bài", text: $store.s.signature, prompt: Text("Fb Tên Page."))
+                    if !store.s.fbPageName.isEmpty && store.s.signature.isEmpty {
+                        Button("Dùng tên page") { store.s.signature = "Fb \(store.s.fbPageName)." }
+                    }
+                }
+                FieldHelp(text: "Chèn giữa bài để người khác khó copy mà không ghi nguồn. Để trống nếu không cần.")
+                Toggle("Ngắt link nguồn (www. youtube. com)", isOn: $store.s.breakLinks)
+                FieldHelp(text: "Facebook giảm tiếp cận bài có link ngoài. Ngắt link để không bị nhận là link mà người đọc vẫn biết nguồn.")
+                Toggle("Thêm hashtag", isOn: $store.s.hashtags)
             } header: {
                 Label("Nội dung page", systemImage: "text.quote")
             }
@@ -718,30 +778,40 @@ struct SettingsView: View {
                         .overlay(RoundedRectangle(cornerRadius: Theme.radiusSm).strokeBorder(Theme.border))
                         .accessibilityLabel("Bài mẫu của page")
                 }
-                FieldHelp(text: "Dán 3–5 bài muốn học giọng (của bạn hoặc page bạn thích), cách nhau bằng dòng ---. Claude chỉ học văn phong, không chép nội dung.")
+                HStack {
+                    FieldHelp(text: "Dán 3–5 bài muốn học giọng, cách nhau bằng dòng ---. AI chỉ học văn phong, không chép nội dung.")
+                    Spacer()
+                    if store.s.styleExamples.isEmpty {
+                        Button("Dùng mẫu page tin IT") { store.s.styleExamples = samplePostsIT }
+                    }
+                }
             } header: {
                 Label("Văn phong", systemImage: "text.bubble")
             }
 
             Section {
-                Picker("Mẫu ảnh", selection: $store.s.imgTemplate) {
-                    Text("Tối").tag("dark")
-                    Text("Sáng").tag("light")
-                    Text("Nổi bật").tag("bold")
+                Picker("Nguồn ảnh", selection: $store.s.imageMode) {
+                    Text("Ảnh thật từ bài nguồn").tag("source")
+                    Text("Ảnh tự tạo").tag("card")
                 }
                 .pickerStyle(.segmented)
-                TextField("Watermark", text: $store.s.watermarkText, prompt: Text("fb.com/tenpage hoặc @tenpage"))
-                Picker("Vị trí watermark", selection: $store.s.watermarkPosition) {
-                    Text("Góc phải dưới").tag("bottom-right")
-                    Text("Góc trái dưới").tag("bottom-left")
-                    Text("Góc phải trên").tag("top-right")
-                    Text("Chéo giữa ảnh").tag("diagonal")
+                if store.s.imageMode == "source" {
+                    Stepper("Tối đa \(store.s.maxImages) ảnh mỗi bài", value: $store.s.maxImages, in: 1...6)
+                    FieldHelp(text: "Lấy ảnh trong bài gốc (ảnh đại diện, ảnh minh hoạ, ảnh README trên GitHub). Nguồn không có ảnh thì tự tạo ảnh.")
                 }
-                .disabled(store.s.watermarkText.isEmpty)
-                LabeledContent("Độ đậm watermark") {
-                    Slider(value: $store.s.watermarkOpacity, in: 0.2...1).frame(maxWidth: 220)
+                HStack {
+                    TextField("Watermark trái dưới", text: $store.s.watermarkText, prompt: Text("@tenpage"))
+                    TextField("Watermark phải dưới", text: $store.s.watermarkRight, prompt: Text("Fb Tên Page"))
                 }
-                .disabled(store.s.watermarkText.isEmpty)
+                if !store.s.fbPageName.isEmpty && store.s.watermarkRight.isEmpty {
+                    Button("Điền \"Fb \(store.s.fbPageName)\" vào góc phải") { store.s.watermarkRight = "Fb \(store.s.fbPageName)" }
+                }
+                Toggle("Phủ chữ mờ khắp ảnh (chống lấy ảnh)", isOn: $store.s.watermarkTile)
+                if store.s.watermarkTile {
+                    LabeledContent("Độ đậm lớp phủ") {
+                        Slider(value: $store.s.watermarkOpacity, in: 0.2...1).frame(maxWidth: 220)
+                    }
+                }
                 LabeledContent("Logo") {
                     HStack {
                         Text(store.s.logoPath.isEmpty ? "Chưa chọn" : URL(fileURLWithPath: store.s.logoPath).lastPathComponent)
@@ -752,14 +822,20 @@ struct SettingsView: View {
                         }
                     }
                 }
-                DisclosureGroup("Màu") {
+                DisclosureGroup("Ảnh tự tạo (khi nguồn không có ảnh)") {
+                    Picker("Mẫu", selection: $store.s.imgTemplate) {
+                        Text("Tối").tag("dark")
+                        Text("Sáng").tag("light")
+                        Text("Nổi bật").tag("bold")
+                    }
+                    .pickerStyle(.segmented)
                     TextField("Nền 1 (mẫu Tối)", text: $store.s.bgFrom)
                     TextField("Nền 2 (mẫu Tối)", text: $store.s.bgTo)
                     TextField("Màu nhấn / nền mẫu Nổi bật", text: $store.s.accent)
+                    Button("Xem ảnh tự tạo mẫu") { runner.previewImage() }
+                        .disabled(runner.busyTask != nil)
                 }
                 HStack(alignment: .top) {
-                    Button("Xem ảnh mẫu") { runner.previewImage() }
-                        .disabled(runner.busyTask != nil)
                     Spacer()
                     if let img = runner.sampleImage {
                         Image(nsImage: img).resizable().scaledToFit().frame(height: 240)

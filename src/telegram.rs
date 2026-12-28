@@ -51,12 +51,34 @@ impl Tg {
         let form = Form::new()
             .text("chat_id", self.chat_id.to_string())
             .text("caption", caption.chars().take(1000).collect::<String>())
-            .part("photo", Part::bytes(bytes).file_name("post.png").mime_str("image/png")?);
+            .part("photo", Part::bytes(bytes).file_name("post").mime_str(if path.extension().is_some_and(|e| e == "png") { "image/png" } else { "image/jpeg" })?);
         let v: Value = self.http.post(format!("{}/sendPhoto", self.base)).multipart(form).send().await?.json().await?;
         if v["ok"] != true {
             bail!("Telegram sendPhoto lỗi: {}", v["description"]);
         }
         Ok(v["result"]["message_id"].as_i64().unwrap_or(0))
+    }
+
+    /// Gửi album nhiều ảnh (tối đa 10), chú thích gắn vào ảnh đầu
+    pub async fn send_media_group(&self, paths: &[std::path::PathBuf], caption: &str) -> Result<()> {
+        let mut form = Form::new().text("chat_id", self.chat_id.to_string());
+        let mut media = vec![];
+        for (i, p) in paths.iter().take(10).enumerate() {
+            let bytes = tokio::fs::read(p).await?;
+            let mime = if p.extension().is_some_and(|e| e == "png") { "image/png" } else { "image/jpeg" };
+            form = form.part(format!("p{i}"), Part::bytes(bytes).file_name(format!("p{i}")).mime_str(mime)?);
+            let mut m = json!({"type": "photo", "media": format!("attach://p{i}")});
+            if i == 0 {
+                m["caption"] = json!(caption.chars().take(1000).collect::<String>());
+            }
+            media.push(m);
+        }
+        form = form.text("media", serde_json::to_string(&media)?);
+        let v: Value = self.http.post(format!("{}/sendMediaGroup", self.base)).multipart(form).send().await?.json().await?;
+        if v["ok"] != true {
+            bail!("Telegram sendMediaGroup lỗi: {}", v["description"]);
+        }
+        Ok(())
     }
 
     pub async fn remove_buttons(&self, message_id: i64) {

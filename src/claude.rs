@@ -1,5 +1,5 @@
 //! Gọi Claude Messages API bằng HTTP trực tiếp (Rust chưa có SDK chính thức).
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -90,11 +90,6 @@ impl Claude {
             return Ok(text);
         }
         bail!("Claude dừng quá nhiều lần (pause_turn)")
-    }
-
-    pub async fn ask_json(&self, a: Ask<'_>) -> Result<Value> {
-        let text = self.ask(a).await?;
-        serde_json::from_str(text.trim()).map_err(|e| anyhow!("JSON từ Claude không hợp lệ: {e}\n{text}"))
     }
 
     async fn send(&self, body: &Value, fallback: bool) -> Result<Value> {

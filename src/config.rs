@@ -15,6 +15,22 @@ pub struct Config {
     pub telegram: Telegram,
     #[serde(default)]
     pub secrets: Secrets,
+    /// Các nhà cung cấp AI miễn phí (chuẩn OpenAI), thử theo thứ tự trước Claude
+    #[serde(default)]
+    pub llm: Vec<LlmProvider>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct LlmProvider {
+    pub name: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    /// "auto" = tự chọn model phù hợp từ danh sách của nhà cung cấp
+    #[serde(default = "d_auto")]
+    pub model: String,
+    #[serde(default = "d_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -49,6 +65,14 @@ pub struct Page {
     pub min_score: i64,
     #[serde(default = "d_rounds")]
     pub max_rounds: u32,
+    /// Dòng chữ ký chèn giữa bài, ví dụ "Fb Hỏi Dân It Offical." — trống thì không chèn
+    #[serde(default)]
+    pub signature: String,
+    /// Viết link dạng "www. youtube. com" để Facebook không giảm tiếp cận vì link ngoài
+    #[serde(default = "d_true")]
+    pub break_links: bool,
+    #[serde(default)]
+    pub hashtags: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -60,6 +84,8 @@ pub struct Models {
     pub research_with_web_fetch: bool,
     /// Thêm 1 bước biên tập văn phong cho tự nhiên trước khi chấm
     pub humanize_pass: bool,
+    /// Dùng Claude khi các nhà cung cấp miễn phí lỗi hoặc hết lượt
+    pub use_claude: bool,
 }
 
 impl Default for Models {
@@ -70,6 +96,7 @@ impl Default for Models {
             judge: "claude-opus-5-5".into(),
             research_with_web_fetch: true,
             humanize_pass: true,
+            use_claude: true,
         }
     }
 }
@@ -107,8 +134,15 @@ pub struct ImageCfg {
     /// "bottom-right" | "bottom-left" | "top-right" | "diagonal"
     pub watermark_position: String,
     pub watermark_opacity: f32,
-    /// Đường dẫn logo PNG (tuỳ chọn), in cạnh tên page
+    /// Đường dẫn logo PNG (tuỳ chọn)
     pub logo_path: String,
+    /// "source" = ảnh thật lấy từ bài nguồn (thiếu thì tự tạo), "card" = luôn tự tạo
+    pub mode: String,
+    pub max_images: usize,
+    /// Watermark góc phải dưới, ví dụ "Fb Tên Page" (watermark_text là góc trái dưới, ví dụ "@tenpage")
+    pub watermark_right: String,
+    /// Phủ chữ watermark mờ lặp lại khắp ảnh
+    pub watermark_tile: bool,
 }
 
 impl Default for ImageCfg {
@@ -124,6 +158,10 @@ impl Default for ImageCfg {
             watermark_position: "bottom-right".into(),
             watermark_opacity: 0.55,
             logo_path: String::new(),
+            mode: "source".into(),
+            max_images: 4,
+            watermark_right: String::new(),
+            watermark_tile: true,
         }
     }
 }
@@ -155,6 +193,8 @@ pub struct Secrets {
 fn d_language() -> String { "Tiếng Việt".into() }
 fn d_length() -> String { "150-250 từ".into() }
 fn d_times() -> Vec<String> { vec!["07:30".into(), "12:00".into(), "20:30".into()] }
+fn d_auto() -> String { "auto".into() }
+fn d_true() -> bool { true }
 fn d_mode() -> String { "random".into() }
 fn d_per_day() -> u32 { 3 }
 fn d_wstart() -> String { "07:00".into() }

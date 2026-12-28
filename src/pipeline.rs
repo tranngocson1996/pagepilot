@@ -1,5 +1,7 @@
-//! Dây chuyền: chọn đề → nghiên cứu → viết ↔ chấm (tối đa N vòng) → làm ảnh → duyệt/đăng.
-use crate::claude::{Ask, Claude};
+//! Dây chuyền: chọn đề → đọc nguồn (chữ + ảnh thật) → viết ↔ chấm (tối đa N vòng) → watermark ảnh → duyệt/đăng.
+use crate::claude::Ask;
+use crate::llm::Llm;
+use crate::media::{self, SourcePage};
 use crate::config::Config;
 use crate::db::Db;
 use crate::facebook::Fb;
@@ -8,13 +10,13 @@ use crate::sources::{self, truncate, Candidate};
 use crate::telegram::Tg;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub struct App {
     pub cfg: Config,
     pub base_dir: PathBuf,
     pub db: Db,
-    pub claude: Claude,
+    pub llm: Llm,
     pub http: reqwest::Client,
     pub tg: Tg,
     pub fb: Fb,
@@ -23,6 +25,7 @@ pub struct App {
 }
 
 struct Draft {
+    provider: String,
     post: String,
     image_title: String,
     image_subtitle: String,
@@ -48,7 +51,7 @@ impl App {
 
 // ---------------- Bước 1: chọn đề ----------------
 
-async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String)> {
+async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String, Vec<usize>)> {
     let list = cands
         .iter()
         .enumerate()
@@ -59,70 +62,79 @@ async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String)> {
     let system = format!(
         "Bạn là biên tập viên trưởng của {}\n\
          Nhiệm vụ: chọn ĐÚNG 1 tin trong danh sách đáng đăng nhất hôm nay.\n\
-         Ưu tiên: hữu ích thực tế cho độc giả của page, mới, có thể giải thích dễ hiểu, dễ được chia sẻ/lưu lại.\n\
-         Tránh: tin không liên quan chủ đề page, tin drama thuần tuý, chủ đề trùng với các bài đã đăng gần đây.",
+         Ưu tiên: tin khiến dân IT/AI muốn bình luận hoặc chia sẻ: model/công cụ mới, số liệu gây tranh cãi, việc làm và thu nhập, \
+         chuyện nghề (sa thải, lương, phỏng vấn), repo hữu ích, chuyện vui trong nghề. Tin mới, giải thích được dễ hiểu.\n\
+         Tránh: tin không liên quan chủ đề page, chính trị, chủ đề trùng với các bài đã đăng gần đây.\n\
+         Nếu trong danh sách có tin KHÁC cùng nói về đúng chủ đề đó (nguồn khác), trả về index của chúng trong `related` (tối đa 2) để gộp nguồn.",
         app.page_brief()
     );
     let user = format!(
         "Các bài đã đăng gần đây (tránh trùng):\n- {recent}\n\nDanh sách tin mới:\n{list}\n\n\
-         Trả về index tin được chọn, góc khai thác (angle) cụ thể cho độc giả của page, và lý do ngắn."
+         Trả về index tin được chọn, góc khai thác (angle) cụ thể cho độc giả của page, lý do ngắn, và các index cùng chủ đề (related, có thể rỗng)."
     );
     let schema = json!({
         "type": "object",
         "properties": {
             "index": {"type": "integer"},
             "angle": {"type": "string"},
-            "reason": {"type": "string"}
+            "reason": {"type": "string"},
+            "related": {"type": "array", "items": {"type": "integer"}}
         },
-        "required": ["index", "angle", "reason"],
+        "required": ["index", "angle", "reason", "related"],
         "additionalProperties": false
     });
-    let v = app
-        .claude
+    let (v, provider) = app
+        .llm
         .ask_json(Ask { model: &app.cfg.models.picker, system: &system, user, effort: "low", schema: Some(schema), tools: None })
         .await?;
     let idx = v["index"].as_u64().unwrap_or(0) as usize;
     if idx >= cands.len() {
-        bail!("Claude chọn index {idx} không tồn tại");
+        bail!("AI chọn index {idx} không tồn tại");
     }
-    tracing::info!("Chọn đề: {} — {}", cands[idx].title, v["reason"].as_str().unwrap_or(""));
-    Ok((idx, v["angle"].as_str().unwrap_or("").to_string()))
+    let related: Vec<usize> = v["related"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).filter(|&n| n < cands.len() && n != idx).take(2).collect())
+        .unwrap_or_default();
+    tracing::info!("Chọn đề ({provider}): {} — {} (+{} nguồn cùng chủ đề)", cands[idx].title, v["reason"].as_str().unwrap_or(""), related.len());
+    Ok((idx, v["angle"].as_str().unwrap_or("").to_string(), related))
 }
 
 // ---------------- Bước 1b: đọc nguồn ----------------
 
-async fn research(app: &App, c: &Candidate) -> String {
-    let fallback = format!("Tiêu đề: {}\nNguồn: {}\nTóm tắt: {}", c.title, c.source, c.summary);
-    if !app.cfg.models.research_with_web_fetch {
-        return fallback;
+/// Đọc các trang nguồn (chữ + danh sách ảnh). Trang không đọc được thì dùng tóm tắt từ RSS.
+async fn research(app: &App, main: &Candidate, related: &[&Candidate]) -> (String, Vec<SourcePage>) {
+    let mut notes = String::new();
+    let mut pages = vec![];
+    for (i, c) in std::iter::once(main).chain(related.iter().copied()).enumerate() {
+        let limit = if i == 0 { 5000 } else { 2000 };
+        let page = match media::fetch_source(&c.url).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!("Không đọc được {}: {e:#}", c.url);
+                SourcePage { url: c.url.clone(), title: c.title.clone(), ..Default::default() }
+            }
+        };
+        let body: String = if page.text.chars().count() > 200 { page.text.chars().take(limit).collect() } else { c.summary.clone() };
+        notes += &format!("### Nguồn {}: {} ({})\nTiêu đề: {}\n{}\n\n", i + 1, c.source, c.url, c.title, body);
+        pages.push(page);
     }
-    let system = format!(
-        "Bạn là trợ lý nghiên cứu cho {}\n\
-         Dùng web_fetch đọc URL được đưa. Ghi chép bằng {} dạng gạch đầu dòng: dữ kiện chính, con số, tên sản phẩm/người, \
-         cách dùng hoặc cài đặt (nếu là repo/công cụ), giới hạn/nhược điểm. Chỉ ghi điều có trong nguồn, không suy đoán. Tối đa 300 từ.",
-        app.page_brief(),
-        app.cfg.page.language
-    );
-    let user = format!("Đọc và ghi chép nguồn này:\n{}\nTiêu đề: {}\nTóm tắt sẵn có: {}", c.url, c.title, c.summary);
-    let tools = json!([{"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 3}]);
-    match app
-        .claude
-        .ask(Ask { model: &app.cfg.models.picker, system: &system, user, effort: "medium", schema: None, tools: Some(tools) })
-        .await
-    {
-        Ok(notes) if notes.trim().len() > 50 => format!("{fallback}\n\nGhi chép từ nguồn:\n{notes}"),
-        Ok(_) => fallback,
-        Err(e) => {
-            tracing::warn!("Không đọc được nguồn, dùng tóm tắt: {e:#}");
-            fallback
+    // trang chính chặn đọc (JS, chống bot) → nhờ Claude web_fetch nếu được bật
+    if pages.first().is_some_and(|p| p.text.chars().count() < 300) && app.cfg.models.research_with_web_fetch && app.cfg.models.use_claude && !app.cfg.secrets.anthropic_api_key.is_empty() {
+        let system = format!("Bạn là trợ lý nghiên cứu cho {}\nDùng web_fetch đọc URL. Ghi chép gạch đầu dòng bằng {}: dữ kiện, con số, tên riêng, cách dùng, giới hạn. Chỉ ghi điều có trong nguồn. Tối đa 300 từ.", app.page_brief(), app.cfg.page.language);
+        let tools = json!([{"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 2}]);
+        if let Ok(a) = app.llm.ask(Ask { model: &app.cfg.models.picker, system: &system, user: format!("Đọc và ghi chép: {}", main.url), effort: "medium", schema: None, tools: Some(tools) }).await {
+            notes += &format!("### Ghi chép thêm từ nguồn chính\n{}\n", a.text);
         }
     }
+    (notes, pages)
 }
 
 // ---------------- Bước 2 + 3: viết và chấm ----------------
 
 /// Hướng dẫn văn phong chống "mùi AI" (tổng hợp từ blader/humanizer + dấu hiệu AI tiếng Việt)
 pub const STYLE_GUIDE: &str = include_str!("prompts/van-phong.md");
+/// Định dạng bài học từ các page tin IT/AI Việt Nam (tiêu đề hook, → liệt kê, câu hỏi kết, không hashtag)
+pub const FORMAT_GUIDE: &str = include_str!("prompts/dinh-dang.md");
 
 /// Dọn dấu vết máy móc chắc chắn sai trên Facebook: markdown, gạch dài
 pub fn clean_text(s: &str) -> String {
@@ -152,13 +164,16 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
          - Chỉ dùng dữ kiện có trong ghi chú nguồn. Không bịa số liệu, không bịa trải nghiệm cá nhân.\n\
          - Câu ngắn, xuống dòng nhiều, dễ đọc trên điện thoại. Emoji tối đa 2–3 cái cả bài.\n\
          - KHÔNG dùng markdown (**, ##) vì Facebook không hiển thị.\n\
-         - Kết bằng 1 câu hỏi thật hoặc gợi ý làm thử, rồi 2–4 hashtag.\n\
+         - Kết bằng 1 câu hỏi thật hoặc gợi ý làm thử.{}\n\
          - KHÔNG chèn link nguồn, hệ thống sẽ tự thêm.\n\
+         - Nhiều nguồn thì tổng hợp thành 1 câu chuyện, không liệt kê từng nguồn.\n\
          - image_title: tiêu đề ngắn trên ảnh (tối đa 60 ký tự). image_subtitle: 1 câu phụ (tối đa 90 ký tự).\n\n\
-         {}{}",
+         {}\n\n{}{}",
         app.page_brief(),
         if p.voice.is_empty() { "gần gũi, rõ ràng, như một người bạn am hiểu chia sẻ" } else { &p.voice },
         p.post_length,
+        if p.hashtags { " Thêm 2–4 hashtag ở cuối." } else { " KHÔNG dùng hashtag." },
+        FORMAT_GUIDE,
         STYLE_GUIDE,
         if examples.trim().is_empty() {
             String::new()
@@ -223,8 +238,8 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
         } else {
             user += "\nViết bài đăng.";
         }
-        let w: Value = app
-            .claude
+        let (w, provider): (Value, String) = app
+            .llm
             .ask_json(Ask { model: &app.cfg.models.writer, system: &writer_system, user, effort: "high", schema: Some(writer_schema.clone()), tools: None })
             .await
             .context("Bước viết nháp lỗi")?;
@@ -232,7 +247,7 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
 
         if app.cfg.models.humanize_pass {
             match app
-                .claude
+                .llm
                 .ask(Ask {
                     model: &app.cfg.models.writer,
                     system: &editor_system,
@@ -243,14 +258,16 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
                 })
                 .await
             {
-                Ok(edited) if edited.trim().len() > post.len() / 2 => post = clean_text(edited.trim().trim_start_matches("<bai>").trim_end_matches("</bai>")),
+                Ok(edited) if edited.text.trim().len() > post.len() / 2 => {
+                    post = clean_text(edited.text.trim().trim_start_matches("<bai>").trim_end_matches("</bai>"))
+                }
                 Ok(_) => tracing::warn!("Bước biên tập trả về quá ngắn, giữ bản gốc"),
                 Err(e) => tracing::warn!("Bước biên tập lỗi, giữ bản gốc: {e:#}"),
             }
         }
 
-        let j: Value = app
-            .claude
+        let (j, judge_by): (Value, String) = app
+            .llm
             .ask_json(Ask {
                 model: &app.cfg.models.judge,
                 system: &judge_system,
@@ -263,9 +280,10 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
             .context("Bước chấm điểm lỗi")?;
         let score = j["score"].as_i64().unwrap_or(0).clamp(0, 100);
         let fixes = j["fixes"].as_str().unwrap_or("").to_string();
-        tracing::info!("Vòng {round}: {score}/100");
+        tracing::info!("Vòng {round}: {score}/100 (viết: {provider}, chấm: {judge_by})");
 
         let d = Draft {
+            provider: provider.clone(),
             post: post.clone(),
             image_title: w["image_title"].as_str().unwrap_or("").to_string(),
             image_subtitle: w["image_subtitle"].as_str().unwrap_or("").to_string(),
@@ -288,11 +306,24 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
     best.ok_or_else(|| anyhow::anyhow!("Không viết được bài"))
 }
 
-fn final_body(post: &str, url: &str) -> String {
-    format!("{post}\n\n🔗 Nguồn: {url}")
+/// Ghép bài hoàn chỉnh: chèn chữ ký page giữa bài, thêm "Source 🔗:" với các link nguồn
+pub fn final_body(post: &str, sources: &[String], signature: &str, break_links: bool) -> String {
+    let mut paras: Vec<String> = post.split("\n\n").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let sig = signature.trim();
+    if !sig.is_empty() && !post.contains(sig) {
+        // sau đoạn thứ 3 (tiêu đề + 2 đoạn), bài ngắn thì trước đoạn cuối
+        let at = if paras.len() >= 5 { 3 } else { paras.len().saturating_sub(1).max(1).min(paras.len()) };
+        paras.insert(at, sig.to_string());
+    }
+    let mut out = paras.join("\n\n");
+    if !sources.is_empty() {
+        let links: Vec<String> = sources.iter().map(|u| if break_links { media::break_link(u) } else { u.clone() }).collect();
+        out += &format!("\n\nSource 🔗:\n\n{}", links.join("\n\n"));
+    }
+    out
 }
 
-fn make_image(app: &App, d: &Draft, url: &str) -> Result<String> {
+fn make_card(app: &App, d: &Draft, url: &str) -> Result<String> {
     std::fs::create_dir_all(app.images_dir())?;
     let path = app.images_dir().join(format!("{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
     let svg = image::build_svg(&app.cfg.image, &app.cfg.page.name, &d.image_title, &d.image_subtitle, &image::domain(url));
@@ -300,25 +331,48 @@ fn make_image(app: &App, d: &Draft, url: &str) -> Result<String> {
     Ok(path.to_string_lossy().to_string())
 }
 
+/// Ảnh thật từ nguồn (có watermark); không có thì tự tạo ảnh
+async fn make_images(app: &App, d: &Draft, pages: &[SourcePage], url: &str) -> Result<String> {
+    if app.cfg.image.mode != "card" && !pages.is_empty() {
+        std::fs::create_dir_all(app.images_dir())?;
+        let stem = chrono::Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+        let imgs = media::source_images(pages, &app.cfg.image, &app.cfg.image.font_family, &app.images_dir(), &stem).await;
+        if !imgs.is_empty() {
+            tracing::info!("Dùng {} ảnh thật từ nguồn", imgs.len());
+            return Ok(imgs.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join("\n"));
+        }
+        tracing::info!("Nguồn không có ảnh dùng được → tự tạo ảnh");
+    }
+    make_card(app, d, url)
+}
+
 // ---------------- API cho main ----------------
 
 /// Tạo 1 bài mới, lưu DB, trả về id
 pub async fn generate(app: &App) -> Result<i64> {
     let _guard = app.gen_lock.lock().await;
+    if !app.llm.available() {
+        bail!("Chưa có nhà cung cấp AI nào: thêm key Gemini/Groq/OpenRouter hoặc Claude trong Cài đặt");
+    }
     let all = sources::collect(&app.http, &app.cfg.sources, &app.cfg.secrets.github_token).await;
     let cands: Vec<Candidate> = all.into_iter().filter(|c| !app.db.is_seen(&c.url)).take(80).collect();
     if cands.is_empty() {
         bail!("Không có tin mới nào từ các nguồn");
     }
     tracing::info!("Có {} tin mới", cands.len());
-    let (idx, angle) = pick(app, &cands).await?;
+    let (idx, angle, related_idx) = pick(app, &cands).await?;
     let c = &cands[idx];
-    app.db.mark_seen(&c.url, &c.title)?;
-    let notes = research(app, c).await;
+    let related: Vec<&Candidate> = related_idx.iter().map(|&i| &cands[i]).collect();
+    for x in std::iter::once(c).chain(related.iter().copied()) {
+        app.db.mark_seen(&x.url, &x.title)?;
+    }
+    let (notes, pages) = research(app, c, &related).await;
     let d = write_and_judge(app, &c.url, &angle, &notes, None, None).await?;
-    let img = make_image(app, &d, &c.url)?;
-    let id = app.db.insert_post(&c.url, &c.title, &angle, &notes, &final_body(&d.post, &c.url), &img, d.score, d.rounds)?;
-    tracing::info!("Bài #{id}: {} điểm sau {} vòng", d.score, d.rounds);
+    let imgs = make_images(app, &d, &pages, &c.url).await?;
+    let srcs: Vec<String> = std::iter::once(c).chain(related.iter().copied()).map(|x| x.url.clone()).collect();
+    let body = final_body(&d.post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links);
+    let id = app.db.insert_post(&c.url, &c.title, &angle, &notes, &body, &imgs, d.score, d.rounds, &srcs.join("\n"), &d.provider)?;
+    tracing::info!("Bài #{id}: {} điểm sau {} vòng, viết bởi {}", d.score, d.rounds, d.provider);
     if d.score < app.cfg.page.min_score {
         tracing::warn!("Bài #{id} chưa đạt điểm. Góp ý cuối: {}", truncate(&d.fixes, 300));
     }
@@ -337,8 +391,10 @@ pub async fn rewrite(app: &App, id: i64, feedback: &str) -> Result<()> {
     let _ = app.tg.send_text(&format!("✍️ Đang viết lại bài #{id}…")).await;
     let res = async {
         let d = write_and_judge(app, &p.source_url, &p.angle, &p.notes, Some(feedback), Some(&p.body)).await?;
-        let img = make_image(app, &d, &p.source_url)?;
-        app.db.update_draft(id, &final_body(&d.post, &p.source_url), &img, d.score, d.rounds)?;
+        let srcs: Vec<String> = p.sources.lines().map(String::from).filter(|l| !l.is_empty()).collect();
+        let srcs = if srcs.is_empty() { vec![p.source_url.clone()] } else { srcs };
+        // giữ nguyên ảnh cũ, chỉ viết lại chữ
+        app.db.update_draft(id, &final_body(&d.post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links), &p.image_path, d.score, d.rounds)?;
         anyhow::Ok(())
     }
     .await;
@@ -370,7 +426,12 @@ async fn send_for_approval(app: &App, id: i64, note: Option<&str>) -> Result<()>
         note.map(|n| format!("\n{n}")).unwrap_or_default(),
         p.source_title
     );
-    app.tg.send_photo(Path::new(&p.image_path), &caption).await?;
+    let imgs = p.images();
+    if imgs.len() > 1 {
+        app.tg.send_media_group(&imgs, &caption).await?;
+    } else if let Some(one) = imgs.first() {
+        app.tg.send_photo(one, &caption).await?;
+    }
     let text = format!("{}\n\n— Trả lời (reply) tin này để yêu cầu sửa —", truncate(&p.body, 3800));
     let buttons = json!([[
         {"text": "✅ Đăng", "callback_data": format!("ok:{id}")},
@@ -392,7 +453,7 @@ pub async fn publish(app: &App, id: i64) -> Result<()> {
     if let Some(m) = p.tg_msg_id {
         app.tg.remove_buttons(m).await;
     }
-    match app.fb.post_photo(Path::new(&p.image_path), &p.body).await {
+    match app.fb.post_photos(&p.images(), &p.body).await {
         Ok(fb_id) => {
             app.db.set_published(id, &fb_id)?;
             let link = format!("https://www.facebook.com/{fb_id}");
@@ -414,7 +475,17 @@ pub async fn run_once(app: &App) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::clean_text;
+    use super::{clean_text, final_body};
+
+    #[test]
+    fn body_has_signature_and_broken_sources() {
+        let post = "Tiêu đề 👀\n\nĐoạn 1.\n\nĐoạn 2.\n\nĐoạn 3.\n\nAnh em nghĩ sao?";
+        let b = final_body(post, &["https://www.youtube.com/watch?v=x".into(), "https://blog.google/a".into()], "Fb Trang Của Tôi.", true);
+        assert_eq!(
+            b,
+            "Tiêu đề 👀\n\nĐoạn 1.\n\nĐoạn 2.\n\nFb Trang Của Tôi.\n\nĐoạn 3.\n\nAnh em nghĩ sao?\n\nSource 🔗:\n\nhttps://www. youtube. com/watch?v=x\n\nhttps://blog. google/a"
+        );
+    }
 
     #[test]
     fn clean_keeps_hashtags_strips_markdown() {

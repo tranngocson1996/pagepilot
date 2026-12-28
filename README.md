@@ -65,6 +65,11 @@ Muốn tự chạy khi bật máy: xem `deploy/com.pagepilot.plist` (macOS) ho�
 
 ## Tính năng nội dung
 
+- **AI miễn phí trước, Claude sau:** Gemini (Google AI Studio) → Groq → OpenRouter → Ollama trên máy → Claude. Nhà nào hết lượt miễn phí trong ngày thì tự chuyển nhà kế tiếp. Kiểm tra: `./pagepilot llm-test`.
+- **Ảnh thật từ nguồn:** lấy ảnh đại diện, ảnh trong bài, ảnh README trên GitHub, tối đa N ảnh mỗi bài, đóng watermark góc trái/phải và chữ mờ phủ khắp ảnh. Không có ảnh thì tự tạo.
+- **Nhiều nguồn mỗi bài:** AI gộp các tin cùng chủ đề. Cuối bài có "Source 🔗:" với các link đã ngắt (`www. youtube. com`) để tránh bị giảm tiếp cận. Có chữ ký page chèn giữa bài.
+- **Định dạng bài:** `src/prompts/dinh-dang.md`, học từ các page tin IT/AI Việt (tiêu đề hook, liệt kê bằng →, câu hỏi kết, không hashtag).
+
 - **Lịch ngẫu nhiên:** mỗi ngày app tự bốc N giờ đăng mới trong khung giờ bạn chọn, lẻ phút, cách nhau tối thiểu X phút, để tránh lịch máy móc. Xem lịch hôm nay: `./pagepilot plan` hoặc `/status` trong Telegram.
 - **Văn phong chống "mùi AI":** `src/prompts/van-phong.md`, tổng hợp từ [blader/humanizer](https://github.com/blader/humanizer) (MIT, dựa trên "Signs of AI writing" của Wikipedia) và các dấu hiệu AI riêng của tiếng Việt. Người viết, biên tập viên và giám khảo đều dùng hướng dẫn này. Giám khảo trừ điểm từng dấu hiệu AI.
 - **Bài mẫu:** dán 3–5 bài muốn học giọng. Claude chỉ học văn phong, không chép nội dung.

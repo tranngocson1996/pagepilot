@@ -12,7 +12,7 @@ echo "▸ Build giao diện SwiftUI"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -enable-bare-slash-regex -parse-as-library -target arm64-apple-macos14.0 \
-  macos/PagePilotApp.swift macos/Model.swift macos/Theme.swift macos/Views.swift \
+  macos/PagePilotApp.swift macos/Model.swift macos/Theme.swift macos/Views.swift macos/SamplePosts.swift \
   -o "$APP/Contents/MacOS/PagePilot"
 cp target/release/pagepilot "$APP/Contents/Resources/pagepilot"
 cp macos/Info.plist "$APP/Contents/Info.plist"

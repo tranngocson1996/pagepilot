@@ -9,6 +9,14 @@ post_length = "150-250 từ"
 # examples_file = "style_examples.md"   # vài bài mẫu đúng giọng page (tuỳ chọn)
 post_times = ["07:30", "12:00", "20:30"]  # giờ máy tính
 auto_publish = false   # false = gửi Telegram chờ duyệt; có thể đổi nhanh bằng /auto_on, /auto_off
+signature = ""          # chữ ký chèn giữa bài, ví dụ "Fb Tên Page."
+break_links = true      # link nguồn dạng "www. youtube. com" để tránh bị giảm tiếp cận
+hashtags = false
+schedule_mode = "random" # random = giờ ngẫu nhiên mỗi ngày | fixed = đúng post_times
+posts_per_day = 3
+window_start = "07:00"
+window_end = "22:00"
+min_gap_minutes = 90
 min_score = 80         # điểm tối thiểu (thang 100)
 max_rounds = 3         # số vòng viết lại tối đa
 
@@ -16,10 +24,17 @@ max_rounds = 3         # số vòng viết lại tối đa
 picker = "claude-opus-5-5"   # chọn đề + đọc nguồn
 writer = "claude-opus-5-5"   # viết nháp
 judge  = "claude-opus-5-5"   # chấm điểm
-research_with_web_fetch = true  # cho Claude đọc trực tiếp bài gốc trước khi viết
+research_with_web_fetch = true  # trang nguồn chặn đọc thì nhờ Claude web_fetch
+humanize_pass = true             # thêm bước biên tập chống "mùi AI"
+use_claude = true                # dùng Claude khi các nhà miễn phí lỗi/hết lượt
 
 [sources]
 rss = [
+  "https://genk.vn/rss/ai.rss",
+  "https://tinhte.vn/rss",
+  "https://vnexpress.net/rss/so-hoa.rss",
+  "https://the-decoder.com/feed/",
+  "https://feeds.arstechnica.com/arstechnica/technology-lab",
   "https://techcrunch.com/category/artificial-intelligence/feed/",
   "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
   "https://simonwillison.net/atom/everything/",
@@ -29,6 +44,14 @@ github_new_repos = 20   # 0 = tắt
 github_days = 7
 
 [image]
+mode = "source"            # source = ảnh thật từ bài nguồn (thiếu thì tự tạo) | card = luôn tự tạo
+max_images = 4
+watermark_text = ""        # góc trái dưới, ví dụ "@tenpage"
+watermark_right = ""       # góc phải dưới, ví dụ "Fb Tên Page"
+watermark_tile = true      # chữ mờ phủ khắp ảnh
+watermark_opacity = 0.55
+logo_path = ""
+template = "dark"          # mẫu ảnh tự tạo: dark | light | bold
 font_family = "Arial, Helvetica, DejaVu Sans, Noto Sans, sans-serif"
 bg_from = "#0f172a"
 bg_to = "#1e3a8a"
@@ -47,3 +70,25 @@ anthropic_api_key = ""
 telegram_bot_token = ""
 facebook_page_token = ""
 github_token = ""   # tuỳ chọn, giúp không bị GitHub giới hạn
+
+# AI miễn phí, thử theo thứ tự; hết lượt thì chuyển nhà kế tiếp, cuối cùng mới tới Claude.
+# model = "auto" để app tự chọn model phù hợp.
+# [[llm]]
+# name = "Gemini"
+# base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+# api_key = ""
+# model = "auto"
+#
+# [[llm]]
+# name = "Groq"
+# base_url = "https://api.groq.com/openai/v1"
+# api_key = ""
+#
+# [[llm]]
+# name = "OpenRouter"
+# base_url = "https://openrouter.ai/api/v1"
+# api_key = ""
+#
+# [[llm]]
+# name = "Ollama"
+# base_url = "http://localhost:11434/v1"
