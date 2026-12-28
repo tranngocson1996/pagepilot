@@ -462,7 +462,8 @@ impl Llm {
         // máy vừa khởi động lại thì máy chủ LM Studio chưa chạy → bật (đã chạy thì lệnh này không làm gì)
         let _ = run_lms(&["server", "start"], 60).await;
         let _ = run_lms(&["unload", "--all"], 60).await;
-        match run_lms(&["load", model, "--context-length", "16384", "--yes"], 300).await {
+        // --ttl 900: không dùng 15 phút thì LM Studio tự nhả RAM (lưới an toàn nếu PagePilot bị tắt ngang)
+        match run_lms(&["load", model, "--context-length", "16384", "--ttl", "900", "--yes"], 300).await {
             Ok(_) => tracing::info!("LM Studio: đã nạp {model} (ngữ cảnh 16K)"),
             Err(e) => tracing::warn!("LM Studio: không nạp sẵn được {model}, dùng nạp tự động: {e:#}"),
         }

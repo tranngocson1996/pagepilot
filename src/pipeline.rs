@@ -485,13 +485,9 @@ pub async fn rewrite(app: &App, id: i64, feedback: &str) -> Result<()> {
     }
     let _ = app.tg.send_text(&format!("✍️ Đang viết lại bài #{id}…")).await;
     let res = async {
-        let d = write_and_judge(app, &p.source_url, &p.angle, &p.notes, Some(feedback), Some(&p.body)).await?;
-        let srcs: Vec<String> = p.sources.lines().map(String::from).filter(|l| !l.is_empty()).collect();
-        let srcs = if srcs.is_empty() { vec![p.source_url.clone()] } else { srcs };
-        // giữ nguyên ảnh cũ, chỉ viết lại chữ
-        let post = if app.cfg.page.hashtags { d.post.clone() } else { strip_hashtags(&d.post) };
-        app.db.update_draft(id, &final_body(&post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links), &p.image_path, d.score, d.rounds)?;
-        anyhow::Ok(())
+        let r = rewrite_inner(app, &p, feedback).await;
+        app.llm.release().await;
+        r
     }
     .await;
     if let Err(e) = res {
@@ -499,6 +495,16 @@ pub async fn rewrite(app: &App, id: i64, feedback: &str) -> Result<()> {
         return Err(e);
     }
     send_for_approval(app, id, None).await
+}
+
+/// Viết lại chữ (giữ nguyên ảnh), cập nhật DB — gửi duyệt do hàm gọi lo
+async fn rewrite_inner(app: &App, p: &crate::db::Post, feedback: &str) -> Result<()> {
+    let d = write_and_judge(app, &p.source_url, &p.angle, &p.notes, Some(feedback), Some(&p.body)).await?;
+    let srcs: Vec<String> = p.sources.lines().map(String::from).filter(|l| !l.is_empty()).collect();
+    let srcs = if srcs.is_empty() { vec![p.source_url.clone()] } else { srcs };
+    let post = if app.cfg.page.hashtags { d.post.clone() } else { strip_hashtags(&d.post) };
+    app.db.update_draft(p.id, &final_body(&post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links), &p.image_path, d.score, d.rounds)?;
+    Ok(())
 }
 
 /// Tự đăng / vào hàng chờ (chế độ auto) hoặc gửi Telegram chờ duyệt
@@ -668,8 +674,9 @@ pub async fn publish(app: &App, id: i64) -> Result<()> {
 }
 
 pub async fn run_once(app: &App) -> Result<()> {
-    let id = generate(app).await?;
-    deliver(app, id).await
+    let res = generate(app).await;
+    app.llm.release().await;
+    deliver(app, res?).await
 }
 
 #[cfg(test)]
