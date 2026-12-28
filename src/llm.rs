@@ -14,8 +14,10 @@ pub struct Llm {
     has_claude_key: bool,
     providers: Vec<LlmProvider>,
     http: reqwest::Client,
-    /// model đã chọn cho từng nhà (khi model = "auto")
-    resolved: Mutex<HashMap<String, String>>,
+    /// danh sách model ứng viên theo thứ tự ưu tiên cho từng nhà (khi model = "auto")
+    resolved: Mutex<HashMap<String, Vec<String>>>,
+    /// model tạm bỏ qua tới thời điểm này (hết lượt: tới hết ngày; quá tải: 15 phút)
+    bad_models: Mutex<HashMap<(String, String), chrono::DateTime<chrono::Local>>>,
     /// nhà đã hết lượt / lỗi xác thực hôm nay → bỏ qua tới hết ngày
     exhausted: Mutex<HashMap<String, chrono::NaiveDate>>,
 }
@@ -30,6 +32,39 @@ enum Fail {
     Next(String),
     /// nhà này hết lượt hôm nay
     Exhausted(String),
+    /// riêng model này hết lượt → thử model khác cùng nhà
+    ModelQuota(String),
+    /// model đang quá tải (503) → tạm bỏ qua 15 phút, thử model khác cùng nhà
+    ModelBusy(String),
+    /// yêu cầu quá dài so với giới hạn → rút gọn theo tỉ lệ rồi gửi lại
+    TooLarge(f32),
+}
+
+/// "Limit 8000, Requested 10121" → tỉ lệ cần rút gọn
+fn shrink_ratio(msg: &str) -> f32 {
+    let num_after = |key: &str| -> Option<f32> {
+        let i = msg.find(key)? + key.len();
+        let digits: String = msg[i..].chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    };
+    match (num_after("Limit"), num_after("Requested")) {
+        (Some(l), Some(r)) if r > 0.0 => (l * 0.8 / r).clamp(0.2, 0.9),
+        _ => 0.6,
+    }
+}
+
+fn truncate_chars(s: &str, ratio: f32) -> String {
+    if ratio >= 0.999 {
+        return s.to_string();
+    }
+    let n = (s.chars().count() as f32 * ratio) as usize;
+    s.chars().take(n).collect()
+}
+
+fn gemini_version(id: &str) -> Option<Vec<u32>> {
+    // đúng dạng "gemini-<số>-flash", không hậu tố
+    let v = id.strip_prefix("gemini-")?.strip_suffix("-flash")?;
+    v.split('.').map(|x| x.parse().ok()).collect()
 }
 
 fn strip_think(s: &str) -> String {
@@ -59,48 +94,61 @@ fn schema_ok(v: &Value, schema: &Value) -> bool {
         .unwrap_or(true)
 }
 
-/// Chọn model hợp lý từ danh sách của nhà cung cấp
-fn pick_model(base_url: &str, ids: &[String]) -> Option<String> {
-    const SKIP: [&str; 14] =
-        ["embed", "tts", "audio", "whisper", "image", "vision-preview", "guard", "live", "moderation", "transcribe", "lite", "8b", "nano", "1b"];
-    let usable: Vec<&String> = ids.iter().filter(|m| !SKIP.iter().any(|k| m.to_lowercase().contains(k))).collect();
-    let prefs: &[&str] = if base_url.contains("generativelanguage") {
-        &["flash"]
-    } else if base_url.contains("openrouter") {
-        &[":free"]
-    } else if base_url.contains("groq") {
-        &["gpt-oss-120b", "llama-3.3-70b", "70b", "qwen", "llama"]
-    } else {
-        &[]
+/// Danh sách model ứng viên theo thứ tự ưu tiên (thử lần lượt khi model trước hết lượt)
+fn pick_models(base_url: &str, ids: &[String]) -> Vec<String> {
+    const SKIP: [&str; 16] = [
+        "embed", "tts", "audio", "whisper", "image", "vision-preview", "guard", "live", "moderation", "transcribe", "8b", "nano", "1b", "omni",
+        "customtools", "banana",
+    ];
+    let clean: Vec<String> = ids.iter().map(|m| m.trim_start_matches("models/").to_string()).collect();
+    let usable: Vec<String> = clean.iter().filter(|m| !SKIP.iter().any(|k| m.to_lowercase().contains(k))).cloned().collect();
+    let mut out: Vec<String> = vec![];
+    let mut push = |m: &str| {
+        if !out.iter().any(|x| x == m) {
+            out.push(m.to_string());
+        }
     };
-    for p in prefs {
-        let mut hits: Vec<&&String> = usable.iter().filter(|m| m.contains(p)).collect();
-        if base_url.contains("generativelanguage") {
-            // ưu tiên bản ổn định (không preview/exp), số phiên bản cao nhất
-            hits.retain(|m| m.contains("gemini") && !m.contains("preview") && !m.contains("exp"));
-            hits.sort();
-            if let Some(m) = hits.last() {
-                return Some(m.trim_start_matches("models/").to_string());
-            }
-            continue;
+    if base_url.contains("generativelanguage") {
+        // tên "-latest" luôn trỏ bản flash miễn phí hiện hành; sau đó tới bản số cao nhất
+        if usable.iter().any(|m| m == "gemini-flash-latest") {
+            push("gemini-flash-latest");
         }
-        if base_url.contains("openrouter") {
-            for good in ["deepseek", "qwen", "llama-3.3-70b", "gemini", "gpt-oss", "mistral"] {
-                if let Some(m) = hits.iter().find(|m| m.contains(good)) {
-                    return Some(m.to_string());
-                }
+        let mut versioned: Vec<(Vec<u32>, &String)> = usable.iter().filter_map(|m| gemini_version(m).map(|v| (v, m))).collect();
+        versioned.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, m) in versioned.iter().take(3) {
+            push(m);
+        }
+        if usable.iter().any(|m| m == "gemini-flash-lite-latest") {
+            push("gemini-flash-lite-latest");
+        }
+    } else if base_url.contains("openrouter") {
+        let free: Vec<&String> = usable.iter().filter(|m| m.ends_with(":free")).collect();
+        for good in ["deepseek", "qwen", "llama-3.3-70b", "gemini", "gpt-oss", "mistral"] {
+            for m in free.iter().filter(|m| m.contains(good)) {
+                push(m);
             }
         }
-        if let Some(m) = hits.first() {
-            return Some(m.to_string());
+        for m in &free {
+            push(m);
+        }
+    } else if base_url.contains("groq") {
+        for pref in ["llama-3.3-70b", "gpt-oss-120b", "qwen", "70b", "llama"] {
+            for m in usable.iter().filter(|m| m.contains(pref) && !m.contains("lite")) {
+                push(m);
+            }
         }
     }
-    usable.first().map(|m| m.trim_start_matches("models/").to_string())
+    for m in usable.iter().filter(|m| !m.contains("lite")) {
+        push(m);
+    }
+    out.truncate(4);
+    out
 }
 
 impl Llm {
     pub fn new(claude_key: String, use_claude: bool, providers: Vec<LlmProvider>) -> Self {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap();
+        // model quá tải hay treo kết nối → chờ tối đa 150s rồi coi như quá tải, đổi model khác
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(150)).build().unwrap();
         Self {
             has_claude_key: !claude_key.is_empty(),
             claude: Claude::new(claude_key),
@@ -108,6 +156,7 @@ impl Llm {
             providers: providers.into_iter().filter(|p| p.enabled && !p.base_url.trim().is_empty()).collect(),
             http,
             resolved: Mutex::new(HashMap::new()),
+            bad_models: Mutex::new(HashMap::new()),
             exhausted: Mutex::new(HashMap::new()),
         }
     }
@@ -142,23 +191,48 @@ impl Llm {
         Ok(arr.iter().filter_map(|m| m["id"].as_str().or(m["name"].as_str()).map(String::from)).collect())
     }
 
+    fn model_bad(&self, provider: &str, model: &str) -> bool {
+        let now = chrono::Local::now();
+        self.bad_models.lock().unwrap().get(&(provider.to_string(), model.to_string())).is_some_and(|until| *until > now)
+    }
+
+    fn mark_model_bad(&self, provider: &str, model: &str) {
+        let tomorrow = chrono::Local::now().date_naive().succ_opt().unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let until = tomorrow.and_local_timezone(chrono::Local).earliest().unwrap_or_else(chrono::Local::now);
+        self.bad_models.lock().unwrap().insert((provider.to_string(), model.to_string()), until);
+    }
+
+    fn mark_model_busy(&self, provider: &str, model: &str) {
+        let until = chrono::Local::now() + chrono::Duration::minutes(15);
+        self.bad_models.lock().unwrap().insert((provider.to_string(), model.to_string()), until);
+    }
+
+    /// Model dùng lúc này: model cố định, hoặc ứng viên đầu tiên chưa hết lượt
     async fn model_for(&self, p: &LlmProvider) -> Result<String> {
         if p.model.trim() != "auto" && !p.model.trim().is_empty() {
             return Ok(p.model.trim().to_string());
         }
-        if let Some(m) = self.resolved.lock().unwrap().get(&p.name) {
-            return Ok(m.clone());
-        }
-        let ids = self.list_models(p).await?;
-        let m = pick_model(&p.base_url, &ids).ok_or_else(|| anyhow!("không có model dùng được"))?;
-        tracing::info!("{}: tự chọn model {m}", p.name);
-        self.resolved.lock().unwrap().insert(p.name.clone(), m.clone());
-        Ok(m)
+        let cached = self.resolved.lock().unwrap().get(&p.name).cloned();
+        let list = match cached {
+            Some(l) => l,
+            None => {
+                let ids = self.list_models(p).await?;
+                let l = pick_models(&p.base_url, &ids);
+                if l.is_empty() {
+                    bail!("không có model dùng được");
+                }
+                tracing::info!("{}: model ứng viên {:?}", p.name, l);
+                self.resolved.lock().unwrap().insert(p.name.clone(), l.clone());
+                l
+            }
+        };
+        list.into_iter().find(|m| !self.model_bad(&p.name, m)).ok_or_else(|| anyhow!("mọi model đều hết lượt"))
     }
 
-    async fn call_openai(&self, p: &LlmProvider, a: &Ask<'_>) -> std::result::Result<String, Fail> {
+    async fn call_openai(&self, p: &LlmProvider, a: &Ask<'_>, shrink: f32) -> std::result::Result<(String, String), Fail> {
         let model = self.model_for(p).await.map_err(|e| Fail::Next(format!("không chọn được model: {e:#}")))?;
-        let mut system = a.system.to_string();
+        let mut system = truncate_chars(a.system, shrink);
+        let user = truncate_chars(&a.user, shrink);
         if let Some(schema) = &a.schema {
             system += &format!(
                 "\n\nCHỈ trả về MỘT object JSON hợp lệ, không markdown, không giải thích, đúng schema sau:\n{}",
@@ -172,7 +246,7 @@ impl Llm {
             attempt += 1;
             let mut body = json!({
                 "model": model,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": a.user}],
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "max_tokens": 8192,
             });
             if use_format {
@@ -184,6 +258,10 @@ impl Llm {
             }
             let resp = match rb.send().await {
                 Ok(r) => r,
+                Err(e) if e.is_timeout() => {
+                    tracing::warn!("{}: {model} trả lời quá lâu", p.name);
+                    return Err(Fail::ModelBusy(model));
+                }
                 Err(e) if attempt < 2 => {
                     tracing::warn!("{}: lỗi mạng {e}, thử lại", p.name);
                     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -200,12 +278,16 @@ impl Llm {
                 if content.trim().is_empty() {
                     return Err(Fail::Next("trả lời rỗng".into()));
                 }
-                return Ok(strip_think(&content));
+                return Ok((strip_think(&content), model));
             }
             let low = text.to_lowercase();
             match status {
+                413 => return Err(Fail::TooLarge(shrink_ratio(&text))),
+                400 | 429 if ["too large", "context length", "maximum context", "reduce the length", "too many tokens"].iter().any(|k| low.contains(k)) => {
+                    return Err(Fail::TooLarge(shrink_ratio(&text)))
+                }
                 429 if ["quota", "per day", "daily", "exhausted", "billing", "credits"].iter().any(|k| low.contains(k)) => {
-                    return Err(Fail::Exhausted("hết lượt miễn phí".into()))
+                    return Err(Fail::ModelQuota(model))
                 }
                 429 if attempt < 3 => {
                     let wait = retry_after.unwrap_or(15).min(45);
@@ -223,7 +305,11 @@ impl Llm {
                     return Err(Fail::Next(format!("không có model {model}")));
                 }
                 s if s >= 500 && attempt < 2 => tokio::time::sleep(Duration::from_secs(5)).await,
-                _ => return Err(Fail::Next(format!("HTTP {status}: {}", text.chars().take(200).collect::<String>()))),
+                503 | 529 => return Err(Fail::ModelBusy(model)),
+                _ => {
+                    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    return Err(Fail::Next(format!("HTTP {status}: {}", one_line.chars().take(200).collect::<String>())));
+                }
             }
         }
     }
@@ -236,17 +322,24 @@ impl Llm {
                 if self.is_exhausted(&p.name) {
                     continue;
                 }
-                for _try in 0..2 {
-                    match self.call_openai(p, &a).await {
-                        Ok(text) => {
+                let mut shrink = 1.0f32;
+                let mut json_fails = 0;
+                for _try in 0..6 {
+                    match self.call_openai(p, &a, shrink).await {
+                        Ok((text, model)) => {
+                            tracing::debug!("{}: trả lời bằng {model}", p.name);
                             if let Some(schema) = &a.schema {
                                 match extract_json(&text) {
                                     Ok(v) if schema_ok(&v, schema) => {
                                         return Ok(Answer { text: v.to_string(), provider: p.name.clone() });
                                     }
                                     _ => {
+                                        json_fails += 1;
                                         tracing::warn!("{}: JSON sai định dạng, thử lại", p.name);
                                         errors.push(format!("{}: JSON sai", p.name));
+                                        if json_fails >= 2 {
+                                            break;
+                                        }
                                         continue;
                                     }
                                 }
@@ -257,6 +350,32 @@ impl Llm {
                             self.mark_exhausted(&p.name, &why);
                             errors.push(format!("{}: {why}", p.name));
                             break;
+                        }
+                        Err(Fail::ModelQuota(model)) => {
+                            self.mark_model_bad(&p.name, &model);
+                            if p.model.trim() != "auto" && !p.model.trim().is_empty() {
+                                self.mark_exhausted(&p.name, "hết lượt miễn phí");
+                                errors.push(format!("{}: hết lượt miễn phí", p.name));
+                                break;
+                            }
+                            tracing::warn!("{}: model {model} hết lượt, thử model khác", p.name);
+                            errors.push(format!("{}/{model}: hết lượt", p.name));
+                        }
+                        Err(Fail::ModelBusy(model)) => {
+                            self.mark_model_busy(&p.name, &model);
+                            tracing::warn!("{}: model {model} đang quá tải, thử model khác", p.name);
+                            errors.push(format!("{}/{model}: quá tải", p.name));
+                            if p.model.trim() != "auto" && !p.model.trim().is_empty() {
+                                break;
+                            }
+                        }
+                        Err(Fail::TooLarge(r)) => {
+                            if shrink < 0.3 {
+                                errors.push(format!("{}: yêu cầu quá dài", p.name));
+                                break;
+                            }
+                            shrink *= r;
+                            tracing::warn!("{}: yêu cầu quá dài, rút gọn còn {:.0}% rồi gửi lại", p.name, shrink * 100.0);
                         }
                         Err(Fail::Next(why)) => {
                             tracing::warn!("{}: {why}", p.name);
@@ -288,13 +407,31 @@ impl Llm {
         let mut out = vec![];
         for p in &self.providers {
             let a = Ask { model: "", system: "Trả lời đúng 1 từ.", user: "Nói: OK".into(), effort: "low", schema: None, tools: None };
-            let line = match self.call_openai(p, &a).await {
-                Ok(t) => {
-                    let m = self.model_for(p).await.unwrap_or_default();
-                    format!("✅ {m} → {}", t.chars().take(20).collect::<String>())
+            let mut line = String::new();
+            for _ in 0..4 {
+                match self.call_openai(p, &a, 1.0).await {
+                    Ok((t, m)) => {
+                        line = format!("✅ {m} → {}", t.chars().take(20).collect::<String>());
+                        break;
+                    }
+                    Err(Fail::ModelQuota(m)) => {
+                        self.mark_model_bad(&p.name, &m);
+                        line = format!("❌ {m} hết lượt");
+                    }
+                    Err(Fail::Exhausted(w)) | Err(Fail::Next(w)) => {
+                        line = format!("❌ {w}");
+                        break;
+                    }
+                    Err(Fail::ModelBusy(m)) => {
+                        self.mark_model_busy(&p.name, &m);
+                        line = format!("❌ {m} quá tải");
+                    }
+                    Err(Fail::TooLarge(_)) => {
+                        line = "❌ yêu cầu quá dài".into();
+                        break;
+                    }
                 }
-                Err(Fail::Exhausted(w)) | Err(Fail::Next(w)) => format!("❌ {w}"),
-            };
+            }
             out.push((p.name.clone(), line));
         }
         out
@@ -317,12 +454,31 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(pick_model("https://generativelanguage.googleapis.com/v1beta/openai", &ids).as_deref(), Some("gemini-2.5-flash"));
+        assert_eq!(pick_models("https://generativelanguage.googleapis.com/v1beta/openai", &ids)[0], "gemini-2.5-flash");
     }
 
     #[test]
     fn picks_openrouter_free() {
         let ids: Vec<String> = ["openai/gpt-5", "deepseek/deepseek-chat:free", "meta-llama/llama-3.3-70b-instruct:free"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(pick_model("https://openrouter.ai/api/v1", &ids).as_deref(), Some("deepseek/deepseek-chat:free"));
+        assert_eq!(pick_models("https://openrouter.ai/api/v1", &ids)[0], "deepseek/deepseek-chat:free");
+    }
+
+    #[test]
+    fn gemini_real_list_prefers_latest_alias_not_omni() {
+        let ids: Vec<String> = [
+            "gemini-flash-latest", "gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-omni-1.2-flash",
+            "gemini-3-flash-preview", "gemini-3.8-flash-tts", "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
+        ]
+        .iter()
+        .map(|s| format!("models/{s}"))
+        .collect();
+        let l = pick_models("https://generativelanguage.googleapis.com/v1beta/openai", &ids);
+        assert_eq!(l, vec!["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"]);
+    }
+
+    #[test]
+    fn shrink_from_groq_message() {
+        let r = shrink_ratio("Limit 8000, Requested 10121, please reduce");
+        assert!((r - 0.632).abs() < 0.01, "{r}");
     }
 }

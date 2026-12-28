@@ -182,7 +182,59 @@ async fn fetch_html(client: &reqwest::Client, url: &str, base: &Url) -> Result<S
     Ok(page)
 }
 
-/// Tải ảnh, bỏ ảnh nhỏ/lạ, giữ tối đa `max`
+/// Hai ảnh có phải cùng một bức (khác cỡ/khác cắt) không: cắt giữa về cùng tỉ lệ, thu 16×16 xám, so chênh lệch trung bình
+pub fn similar(a: &image::DynamicImage, b: &image::DynamicImage) -> bool {
+    // đo thực tế: ảnh trùng (khác cắt) 0–16, ảnh khác nhau ≥ 21
+    similarity_diff(a, b) < 18.0
+}
+
+fn thumb16(i: &image::GrayImage) -> image::GrayImage {
+    image::imageops::resize(i, 16, 16, image::imageops::FilterType::Triangle)
+}
+
+fn mean_diff(x: &image::GrayImage, y: &image::GrayImage) -> f32 {
+    let d: u32 = x.pixels().zip(y.pixels()).map(|(p, q)| (p.0[0] as i32 - q.0[0] as i32).unsigned_abs()).sum();
+    d as f32 / (x.width() * x.height()) as f32
+}
+
+/// Dò ảnh `small` nằm ở đâu trong `big` (cắt lệch, phóng to): trượt khung nhiều cỡ, lấy chênh lệch nhỏ nhất
+fn best_match(big: &image::GrayImage, small: &image::GrayImage) -> f32 {
+    let target = thumb16(small);
+    let ar = small.width() as f32 / small.height() as f32;
+    let (bw, bh) = (big.width() as f32, big.height() as f32);
+    let mut best = f32::MAX;
+    for scale in [1.0f32, 0.9, 0.8, 0.7, 0.6, 0.5] {
+        let (mut w, mut h) = (bw * scale, bw * scale / ar);
+        if h > bh * scale {
+            h = bh * scale;
+            w = h * ar;
+        }
+        if w < 8.0 || h < 8.0 || w > bw || h > bh {
+            continue;
+        }
+        let step = (w.min(h) / 12.0).max(1.0);
+        let mut y = 0.0;
+        while y + h <= bh + 0.5 {
+            let mut x = 0.0;
+            while x + w <= bw + 0.5 {
+                let win = image::imageops::crop_imm(big, x as u32, y as u32, (w as u32).min(big.width() - x as u32), (h as u32).min(big.height() - y as u32)).to_image();
+                best = best.min(mean_diff(&thumb16(&win), &target));
+                x += step;
+            }
+            y += step;
+        }
+    }
+    best
+}
+
+/// Chênh lệch nhỏ nhất (0–255) khi dò ảnh này trong ảnh kia, cả hai chiều
+pub fn similarity_diff(a: &image::DynamicImage, b: &image::DynamicImage) -> f32 {
+    let small = |i: &image::DynamicImage| i.resize(96, 96, image::imageops::FilterType::Triangle).to_luma8();
+    let (x, y) = (small(a), small(b));
+    best_match(&x, &y).min(best_match(&y, &x))
+}
+
+/// Tải ảnh, bỏ ảnh nhỏ/lạ/trùng, giữ tối đa `max`
 pub async fn download_images(urls: &[String], max: usize) -> Vec<image::DynamicImage> {
     let client = http();
     let mut out = vec![];
@@ -202,6 +254,13 @@ pub async fn download_images(urls: &[String], max: usize) -> Vec<image::DynamicI
         let (w, h) = img.dimensions();
         // bỏ ảnh nhỏ hoặc quá dẹt (banner, thanh ngang)
         if w < 480 || h < 270 || (w as f32 / h as f32) > 3.2 || (h as f32 / w as f32) > 3.2 {
+            continue;
+        }
+        for o in &out {
+            tracing::debug!("độ khác với ảnh trước: {:.1}", similarity_diff(o, &img));
+        }
+        if out.iter().any(|o| similar(o, &img)) {
+            tracing::debug!("Bỏ ảnh trùng: {u}");
             continue;
         }
         out.push(img);
@@ -494,6 +553,19 @@ mod tests {
     fn breaks_links_like_sample() {
         assert_eq!(break_link("https://www.youtube.com/watch?v=VeMA9WGKxOg"), "https://www. youtube. com/watch?v=VeMA9WGKxOg");
         assert_eq!(break_link("https://nghien.ai/viec-lam"), "https://nghien. ai/viec-lam");
+    }
+
+    #[test]
+    fn detects_same_photo_with_different_crop() {
+        // ảnh gốc 1200x800 có hoạ tiết, bản "og" là cắt giữa 1200x630 rồi thu nhỏ — phải nhận là trùng
+        let orig = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8, (y / 4) as u8, ((x + y) / 9) as u8])));
+        let og = orig.crop_imm(0, 85, 1200, 630).resize(600, 315, image::imageops::FilterType::Triangle);
+        assert!(similar(&orig, &og));
+        // cắt lệch góc + phóng to (kiểu ảnh đại diện của báo)
+        let zoom = orig.crop_imm(180, 120, 900, 473).resize(1200, 630, image::imageops::FilterType::Triangle);
+        assert!(similar(&orig, &zoom), "diff {}", similarity_diff(&orig, &zoom));
+        let other = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([255 - (y / 4) as u8, (x / 5) as u8, 40])));
+        assert!(!similar(&orig, &other));
     }
 
     #[test]

@@ -55,7 +55,7 @@ async fn pick(app: &App, cands: &[Candidate]) -> Result<(usize, String, Vec<usiz
     let list = cands
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("[{i}] {} — {} ({})\n    {}", c.title, c.source, c.url, c.summary))
+        .map(|(i, c)| format!("[{i}] {} — {} ({})\n    {}", c.title, c.source, c.url, truncate(&c.summary, 140)))
         .collect::<Vec<_>>()
         .join("\n");
     let recent = app.db.recent_titles(30).join("\n- ");
@@ -306,6 +306,23 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
     best.ok_or_else(|| anyhow::anyhow!("Không viết được bài"))
 }
 
+/// Xoá hashtag (#AI, #VănPhòng…) khi page không dùng hashtag — model miễn phí hay quên lời dặn
+pub fn strip_hashtags(s: &str) -> String {
+    s.lines()
+        .map(|l| {
+            l.split(' ')
+                .filter(|w| !(w.starts_with('#') && w.chars().nth(1).is_some_and(|c| c.is_alphabetic())))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 /// Ghép bài hoàn chỉnh: chèn chữ ký page giữa bài, thêm "Source 🔗:" với các link nguồn
 pub fn final_body(post: &str, sources: &[String], signature: &str, break_links: bool) -> String {
     let mut paras: Vec<String> = post.split("\n\n").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
@@ -355,7 +372,7 @@ pub async fn generate(app: &App) -> Result<i64> {
         bail!("Chưa có nhà cung cấp AI nào: thêm key Gemini/Groq/OpenRouter hoặc Claude trong Cài đặt");
     }
     let all = sources::collect(&app.http, &app.cfg.sources, &app.cfg.secrets.github_token).await;
-    let cands: Vec<Candidate> = all.into_iter().filter(|c| !app.db.is_seen(&c.url)).take(80).collect();
+    let cands: Vec<Candidate> = all.into_iter().filter(|c| !app.db.is_seen(&c.url)).take(50).collect();
     if cands.is_empty() {
         bail!("Không có tin mới nào từ các nguồn");
     }
@@ -370,7 +387,8 @@ pub async fn generate(app: &App) -> Result<i64> {
     let d = write_and_judge(app, &c.url, &angle, &notes, None, None).await?;
     let imgs = make_images(app, &d, &pages, &c.url).await?;
     let srcs: Vec<String> = std::iter::once(c).chain(related.iter().copied()).map(|x| x.url.clone()).collect();
-    let body = final_body(&d.post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links);
+    let post = if app.cfg.page.hashtags { d.post.clone() } else { strip_hashtags(&d.post) };
+    let body = final_body(&post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links);
     let id = app.db.insert_post(&c.url, &c.title, &angle, &notes, &body, &imgs, d.score, d.rounds, &srcs.join("\n"), &d.provider)?;
     tracing::info!("Bài #{id}: {} điểm sau {} vòng, viết bởi {}", d.score, d.rounds, d.provider);
     if d.score < app.cfg.page.min_score {
@@ -394,7 +412,8 @@ pub async fn rewrite(app: &App, id: i64, feedback: &str) -> Result<()> {
         let srcs: Vec<String> = p.sources.lines().map(String::from).filter(|l| !l.is_empty()).collect();
         let srcs = if srcs.is_empty() { vec![p.source_url.clone()] } else { srcs };
         // giữ nguyên ảnh cũ, chỉ viết lại chữ
-        app.db.update_draft(id, &final_body(&d.post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links), &p.image_path, d.score, d.rounds)?;
+        let post = if app.cfg.page.hashtags { d.post.clone() } else { strip_hashtags(&d.post) };
+        app.db.update_draft(id, &final_body(&post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links), &p.image_path, d.score, d.rounds)?;
         anyhow::Ok(())
     }
     .await;
@@ -485,6 +504,11 @@ mod tests {
             b,
             "Tiêu đề 👀\n\nĐoạn 1.\n\nĐoạn 2.\n\nFb Trang Của Tôi.\n\nĐoạn 3.\n\nAnh em nghĩ sao?\n\nSource 🔗:\n\nhttps://www. youtube. com/watch?v=x\n\nhttps://blog. google/a"
         );
+    }
+
+    #[test]
+    fn hashtags_removed_numbers_kept() {
+        assert_eq!(super::strip_hashtags("Bạn thấy sao? #AI #VănPhòng\nTop #1 nhé"), "Bạn thấy sao?\nTop #1 nhé");
     }
 
     #[test]
