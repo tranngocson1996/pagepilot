@@ -56,6 +56,11 @@ enum Cmd {
     FbPageInfo,
     /// Xem lịch đăng hôm nay (tạo lịch ngẫu nhiên nếu chưa có)
     Plan,
+    /// Viết lô ngay: mặc định đủ bài cho các lượt sắp tới theo cài đặt
+    Batch {
+        #[arg(long)]
+        count: Option<usize>,
+    },
     /// Thao tác với 1 bài: send (gửi duyệt Telegram) | publish (đăng ngay) | reimage (làm lại ảnh) | reject (bỏ)
     Post {
         #[arg(long)]
@@ -172,12 +177,18 @@ async fn main() -> Result<()> {
                             pipeline::publish(&app, id).await?;
                             println!("Đã đăng bài #{id}");
                         }
+                        "approve" => {
+                            println!("{}", pipeline::approve(&app, id).await?);
+                        }
                         "reimage" => {
                             let n = pipeline::reimage(&app, id).await?;
                             println!("Đã làm lại ảnh bài #{id}: {n} ảnh");
                         }
                         "reject" => {
-                            if !(app.db.transition(id, "pending", "rejected")? || app.db.transition(id, "draft", "rejected")?) {
+                            if !(app.db.transition(id, "pending", "rejected")?
+                                || app.db.transition(id, "draft", "rejected")?
+                                || app.db.transition(id, "approved", "rejected")?)
+                            {
                                 anyhow::bail!("Bài #{id} đang ở trạng thái '{}', không bỏ được", p.status);
                             }
                             if let Some(m) = p.tg_msg_id {
@@ -187,6 +198,11 @@ async fn main() -> Result<()> {
                         }
                         other => anyhow::bail!("Thao tác không hợp lệ: {other}"),
                     }
+                    Ok(())
+                }
+                Cmd::Batch { count } => {
+                    let n = pipeline::run_batch(&app, count).await?;
+                    println!("Đã viết {n} bài");
                     Ok(())
                 }
                 Cmd::Plan => {
@@ -286,7 +302,7 @@ async fn scheduler(app: Arc<App>) {
         match schedule::check_due(&app.db, &app.cfg.page) {
             Some(schedule::Due::Run(t)) => {
                 tracing::info!("Đến lượt {t}");
-                spawn_job(app.clone());
+                spawn_slot(app.clone());
                 if let Some(n) = schedule::next_slot(&app.db, &app.cfg.page) {
                     tracing::info!("Lượt tiếp theo: {n}");
                 }
@@ -294,8 +310,31 @@ async fn scheduler(app: Arc<App>) {
             Some(schedule::Due::Skip(t)) => tracing::warn!("Bỏ lượt {t} vì trễ quá 2 tiếng (máy ngủ hoặc tắt)"),
             None => {}
         }
+        if schedule::batch_due(&app.db, &app.cfg.page) {
+            tracing::info!("Đến giờ viết lô ({})", app.cfg.page.batch_time);
+            spawn_batch(app.clone(), None);
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Đến khung giờ đăng: đăng bài đầu hàng chờ (chế độ lô) hoặc viết + gửi duyệt (không theo lô)
+fn spawn_slot(app: Arc<App>) {
+    tokio::spawn(async move {
+        if let Err(e) = pipeline::publish_next(&app).await {
+            tracing::error!("Lỗi lượt đăng: {e:#}");
+            let _ = app.tg.send_text(&format!("❌ Lỗi lượt đăng: {e:#}")).await;
+        }
+    });
+}
+
+fn spawn_batch(app: Arc<App>, count: Option<usize>) {
+    tokio::spawn(async move {
+        if let Err(e) = pipeline::run_batch(&app, count).await {
+            tracing::error!("Lỗi viết lô: {e:#}");
+            let _ = app.tg.send_text(&format!("❌ Lỗi viết lô: {e:#}")).await;
+        }
+    });
 }
 
 fn spawn_job(app: Arc<App>) {
@@ -344,6 +383,10 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
         let id: i64 = id.parse().unwrap_or(0);
         match action {
             "ok" => {
+                app.tg.answer_callback(cb_id, if app.cfg.page.batch_mode { "Đã duyệt" } else { "Đang đăng…" }).await;
+                pipeline::approve(app, id).await?;
+            }
+            "now" => {
                 app.tg.answer_callback(cb_id, "Đang đăng…").await;
                 pipeline::publish(app, id).await?;
             }
@@ -383,14 +426,35 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
             app.tg.send_text("⏳ Đang tạo bài mới…").await?;
             spawn_job(app.clone());
         }
+        "/batch" => {
+            let n: Option<usize> = text.split_whitespace().nth(1).and_then(|x| x.parse().ok());
+            app.tg.send_text("⏳ Bắt đầu viết lô…").await?;
+            spawn_batch(app.clone(), n);
+        }
+        "/queue" => {
+            let q = app.db.queue();
+            let slots = schedule::upcoming(&app.db, &app.cfg.page);
+            let lines: Vec<String> = slots
+                .iter()
+                .enumerate()
+                .take(q.len().max(3))
+                .map(|(i, (d, t))| match q.get(i) {
+                    Some((id, title)) => format!("{t} {d} → #{id} {}", sources::truncate(title, 60)),
+                    None => format!("{t} {d} → (trống)"),
+                })
+                .collect();
+            app.tg.send_text(&format!("🗓 Hàng chờ đăng:\n{}", lines.join("\n"))).await?;
+        }
         "/status" => {
             let (published, pending, today) = app.db.stats();
             let next = schedule::next_slot(&app.db, &app.cfg.page).unwrap_or("-".into());
             let today_plan = schedule::today_summary(&app.db, &app.cfg.page);
             app.tg
                 .send_text(&format!(
-                    "📊 Đã đăng: {published} (hôm nay {today})\n⏳ Chờ duyệt: {pending}\n🗓 Lịch hôm nay: {today_plan}\n🕒 Lượt tới: {next}\n⚙️ Chế độ: {}",
-                    if app.auto_mode() { "tự động" } else { "duyệt tay" }
+                    "📊 Đã đăng: {published} (hôm nay {today})\n⏳ Chờ duyệt: {pending}\n📥 Trong hàng chờ: {}\n🗓 Lịch hôm nay: {today_plan}\n🕒 Lượt tới: {next}\n⚙️ Chế độ: {}{}",
+                    app.db.queue().len(),
+                    if app.auto_mode() { "tự động" } else { "duyệt tay" },
+                    if app.cfg.page.batch_mode { format!(" · viết lô lúc {}", app.cfg.page.batch_time) } else { String::new() }
                 ))
                 .await?;
         }
@@ -405,8 +469,8 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
         "/start" | "/help" => {
             app.tg
                 .send_text(
-                    "Lệnh:\n/now – tạo bài ngay\n/status – thống kê\n/auto_on – tự đăng không chờ duyệt\n/auto_off – quay lại duyệt tay\n\n\
-                     Với mỗi bài: bấm ✅ Đăng / 🔁 Viết lại / ❌ Bỏ, hoặc reply tin nhắn bài viết để yêu cầu sửa cụ thể.",
+                    "Lệnh:\n/now – tạo 1 bài ngay\n/batch – viết lô ngay (vd /batch 3)\n/queue – xem hàng chờ đăng\n/status – thống kê\n/auto_on – tự duyệt bài đủ điểm\n/auto_off – quay lại duyệt tay\n\n\
+                     Với mỗi bài: ✅ Duyệt (đăng theo lịch) / 🚀 Đăng ngay / 🔁 Viết lại / ❌ Bỏ, hoặc reply tin nhắn bài viết để yêu cầu sửa cụ thể.",
                 )
                 .await?;
         }

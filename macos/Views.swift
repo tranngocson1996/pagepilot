@@ -198,6 +198,8 @@ struct OverviewView: View {
 
                 if !setupDone { setupCard }
 
+                if store.s.batchMode { queueCard }
+
                 HStack(spacing: Theme.Space.lg) {
                     Metric(title: "Đã đăng", value: runner.stats.published, icon: "checkmark.circle", color: Theme.success)
                     Metric(title: "Đăng hôm nay", value: runner.stats.today, icon: "calendar", color: Theme.brandText)
@@ -261,6 +263,53 @@ struct OverviewView: View {
             return "Lượt tới \(next) hôm nay · \(mode)"
         }
         return runner.todayPlan.isEmpty ? "Đang bốc lịch… · \(mode)" : "Hết lượt hôm nay, mai bốc giờ mới · \(mode)"
+    }
+
+    // Lịch đăng sắp tới: khung giờ → bài trong hàng chờ
+    private var queueCard: some View {
+        Card {
+            HStack {
+                Text("Lịch đăng sắp tới").font(.headline)
+                Spacer()
+                Text("Viết lô lúc \(store.s.batchTime)").font(.callout).foregroundStyle(.secondary)
+                Button("Viết lô ngay") { runner.runBatch() }
+                    .disabled(!store.s.hasAI || runner.busyTask != nil)
+                    .help("Viết đủ bài cho các khung giờ sắp tới rồi gửi duyệt")
+            }
+            if runner.upcoming.isEmpty {
+                Text("Chưa có lịch. Bấm Bắt đầu chạy hoặc Viết lô ngay để app bốc giờ đăng.").foregroundStyle(.secondary)
+            } else {
+                ForEach(runner.upcoming.prefix(6)) { slot in
+                    HStack(spacing: Theme.Space.md) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(slot.time).font(.body.weight(.semibold).monospacedDigit())
+                            Text(slot.day).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(width: 70, alignment: .leading)
+                        if let id = slot.postId, let title = slot.title {
+                            Button {
+                                runner.selectedPost = id
+                                go(.posts)
+                            } label: {
+                                HStack {
+                                    StatusLabel(text: "#\(id)", icon: "calendar.badge.clock", color: Theme.success)
+                                    Text(title).lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(runner.stats.pending > 0 ? "Trống — còn \(runner.stats.pending) bài chờ bạn duyệt" : "Trống — app sẽ viết bài lúc đến giờ")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                    }
+                    if slot.id != runner.upcoming.prefix(6).last?.id { Divider() }
+                }
+            }
+        }
     }
 
     // Danh sách thiết lập
@@ -452,7 +501,7 @@ struct PostsView: View {
 
     private var filtered: [PostRow] {
         switch filter {
-        case "pending": runner.allPosts.filter { $0.status == "pending" || $0.status == "draft" }
+        case "pending": runner.allPosts.filter { ["pending", "draft", "approved"].contains($0.status) }
         case "published": runner.allPosts.filter { $0.status == "published" }
         default: runner.allPosts
         }
@@ -531,6 +580,10 @@ struct PostDetailView: View {
     @State private var copied = false
 
     private var editable: Bool { d.status == "draft" || d.status == "pending" }
+    private var queued: Bool { d.status == "approved" }
+    private var slotText: String? {
+        runner.upcoming.first { $0.postId == d.id }.map { "Sẽ đăng lúc \($0.time) \($0.day)" }
+    }
 
     var body: some View {
         ScrollView {
@@ -548,9 +601,29 @@ struct PostDetailView: View {
                 }
 
                 // Thao tác chính
+                if queued {
+                    HStack(spacing: Theme.Space.sm) {
+                        Label(slotText ?? "Đang trong hàng chờ đăng", systemImage: "calendar.badge.clock")
+                            .foregroundStyle(Theme.success).font(.body.weight(.medium))
+                        Button("Đăng ngay") { confirmPublish = true }
+                            .fixedSize()
+                            .disabled(!store.s.hasFacebook || runner.fbIssue != nil || runner.busyTask != nil)
+                        Button("Bỏ khỏi hàng chờ", role: .destructive) { runner.postAction(d.id, "reject", label: "Bỏ") }
+                            .fixedSize()
+                            .disabled(runner.busyTask != nil)
+                        Spacer(minLength: 0)
+                    }
+                }
                 if editable {
                     HStack(spacing: Theme.Space.sm) {
-                        Button("Đăng lên Facebook") { confirmPublish = true }
+                        if store.s.batchMode {
+                            Button("Duyệt (đăng theo lịch)") { runner.postAction(d.id, "approve", label: "Duyệt") }
+                                .buttonStyle(.primary)
+                                .fixedSize()
+                                .disabled(runner.busyTask != nil)
+                                .help("Vào hàng chờ, tự đăng ở khung giờ kế tiếp")
+                        }
+                        Button(store.s.batchMode ? "Đăng ngay" : "Đăng lên Facebook") { confirmPublish = true }
                             .buttonStyle(.primary)
                             .fixedSize()
                             .disabled(!store.s.hasFacebook || runner.fbIssue != nil || runner.busyTask != nil)
@@ -898,7 +971,16 @@ struct SettingsView: View {
                 SecureField("Gemini (Google AI Studio)", text: $store.s.geminiKey, prompt: Text("Miễn phí: aistudio.google.com → Get API key"))
                 SecureField("Groq", text: $store.s.groqKey, prompt: Text("Miễn phí: console.groq.com → API Keys"))
                 SecureField("OpenRouter", text: $store.s.openrouterKey, prompt: Text("Miễn phí (model :free): openrouter.ai/keys"))
-                Toggle("Ollama trên máy này (offline, không giới hạn)", isOn: $store.s.ollamaOn)
+                HStack {
+                    Toggle("LM Studio trên máy này (offline, không giới hạn)", isOn: $store.s.lmstudioOn)
+                    Spacer()
+                    Button("Mở LM Studio") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/LM Studio.app")) }
+                        .controlSize(.small)
+                }
+                if store.s.lmstudioOn {
+                    FieldHelp(text: "App tự nạp model với ngữ cảnh 16K trước khi viết và nhả RAM ngay khi viết xong lô. LM Studio cần đang mở (hoặc bật Start at login).")
+                }
+                Toggle("Ollama trên máy này", isOn: $store.s.ollamaOn)
                 if store.s.ollamaOn {
                     TextField("Địa chỉ Ollama", text: $store.s.ollamaUrl)
                 }
@@ -906,6 +988,8 @@ struct SettingsView: View {
                     TextField("Model Gemini", text: $store.s.geminiModel, prompt: Text("auto"))
                     TextField("Model Groq", text: $store.s.groqModel, prompt: Text("auto"))
                     TextField("Model OpenRouter", text: $store.s.openrouterModel, prompt: Text("auto"))
+                    TextField("Model LM Studio", text: $store.s.lmstudioModel, prompt: Text("auto"))
+                    TextField("Địa chỉ LM Studio", text: $store.s.lmstudioUrl)
                     TextField("Model Ollama", text: $store.s.ollamaModel, prompt: Text("auto"))
                 }
                 SecureField("Claude API key", text: $store.s.anthropicKey, prompt: Text("sk-ant-… (tuỳ chọn, trả phí)"))
@@ -1118,7 +1202,12 @@ struct SettingsView: View {
                         FieldHelp(text: "Giờ không hợp lệ. Dùng HH:MM, cách nhau dấu phẩy", isError: true)
                     }
                 }
-                Toggle("Tự đăng không chờ duyệt", isOn: $store.s.autoPublish)
+                Toggle("Viết theo lô cho ngày hôm sau", isOn: $store.s.batchMode)
+                if store.s.batchMode {
+                    TimeField(label: "Giờ viết lô", value: $store.s.batchTime)
+                    FieldHelp(text: "Mỗi ngày tới giờ này app viết \(store.s.perDay) bài (theo số bài mỗi ngày ở trên, trừ bài còn tồn) rồi gửi cả lô qua Telegram. Bài bạn duyệt vào hàng chờ và tự đăng ở khung giờ kế tiếp. Viết xong là nhả RAM model local.")
+                }
+                Toggle(store.s.batchMode ? "Tự duyệt bài đủ điểm (không chờ bạn)" : "Tự đăng không chờ duyệt", isOn: $store.s.autoPublish)
                 FieldHelp(text: "Chỉ bài đạt điểm tối thiểu mới tự đăng. Bài thấp hơn vẫn gửi bạn duyệt.")
                 Stepper("Điểm tối thiểu: \(store.s.minScore)/100", value: $store.s.minScore, in: 50...100, step: 5)
                 Stepper("Số vòng viết lại tối đa: \(store.s.maxRounds)", value: $store.s.maxRounds, in: 1...5)

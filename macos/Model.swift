@@ -71,6 +71,11 @@ struct AppSettings: Codable, Equatable {
     var groqModel = "auto"
     var openrouterKey = ""
     var openrouterModel = "auto"
+    var lmstudioOn = false
+    var lmstudioUrl = "http://localhost:1234/v1"
+    var lmstudioModel = "auto"
+    var batchMode = true
+    var batchTime = "22:00"
     var ollamaOn = false
     var ollamaUrl = "http://localhost:11434/v1"
     var ollamaModel = "auto"
@@ -165,6 +170,11 @@ extension AppSettings {
         openrouterKey = v(.openrouterKey, openrouterKey)
         openrouterModel = v(.openrouterModel, openrouterModel)
         ollamaOn = v(.ollamaOn, ollamaOn)
+        lmstudioOn = v(.lmstudioOn, lmstudioOn)
+        lmstudioUrl = v(.lmstudioUrl, lmstudioUrl)
+        lmstudioModel = v(.lmstudioModel, lmstudioModel)
+        batchMode = v(.batchMode, batchMode)
+        batchTime = v(.batchTime, batchTime)
         ollamaUrl = v(.ollamaUrl, ollamaUrl)
         ollamaModel = v(.ollamaModel, ollamaModel)
         useClaude = v(.useClaude, useClaude)
@@ -201,6 +211,7 @@ extension AppSettings {
         if !t(geminiKey).isEmpty { rows.append(("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", t(geminiKey), t(geminiModel))) }
         if !t(groqKey).isEmpty { rows.append(("Groq", "https://api.groq.com/openai/v1", t(groqKey), t(groqModel))) }
         if !t(openrouterKey).isEmpty { rows.append(("OpenRouter", "https://openrouter.ai/api/v1", t(openrouterKey), t(openrouterModel))) }
+        if lmstudioOn { rows.append(("LM Studio", t(lmstudioUrl), "", t(lmstudioModel))) }
         if ollamaOn { rows.append(("Ollama", t(ollamaUrl), "", t(ollamaModel))) }
         return rows.map { r in
             "\n[[llm]]\nname = \(q(r.0))\nbase_url = \(q(r.1))\napi_key = \(q(r.2))\nmodel = \(q(r.3.isEmpty ? "auto" : r.3))\n"
@@ -225,6 +236,8 @@ extension AppSettings {
         window_start = \(q(windowStart))
         window_end = \(q(windowEnd))
         min_gap_minutes = \(minGap)
+        batch_mode = \(batchMode)
+        batch_time = \(q(batchTime))
         signature = \(q(signature))
         break_links = \(breakLinks)
         hashtags = \(hashtags)\(styleExamples.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\nexamples_file = \"style_examples.md\"")
@@ -335,6 +348,7 @@ final class Runner: ObservableObject {
     /// Bài đang mở ở màn Bài viết
     @Published var selectedPost: Int64?
     @Published var allPosts: [PostRow] = []
+    @Published var upcoming: [UpcomingSlot] = []
     @Published var sampleImage: NSImage?
     /// Lỗi kết nối Facebook (thiếu quyền, token sai…) — nil là ổn
     @Published var fbIssue: String?
@@ -354,6 +368,8 @@ final class Runner: ObservableObject {
         if plan != todayPlan { todayPlan = plan }
         let all = DB.posts(limit: 200)
         if all != allPosts { allPosts = all }
+        let up = DB.upcomingSlots()
+        if up != upcoming { upcoming = up }
     }
 
     func note(_ s: String) {
@@ -453,6 +469,10 @@ final class Runner: ObservableObject {
     }
 
     func cancelTask() { task?.terminate() }
+
+    func runBatch() {
+        runTask("Viết lô", ["batch"])
+    }
 
     /// Gửi duyệt / đăng / bỏ 1 bài (gọi lõi Rust)
     func postAction(_ id: Int64, _ action: String, label: String) {
@@ -555,6 +575,15 @@ struct Stats: Equatable {
     var published = 0
     var today = 0
     var pending = 0
+}
+
+/// 1 khung giờ đăng sắp tới + bài sẽ đăng (nếu có trong hàng chờ)
+struct UpcomingSlot: Identifiable, Equatable {
+    var id: String { day + time }
+    let day: String       // "hôm nay" / "ngày mai"
+    let time: String
+    let postId: Int64?
+    let title: String?
 }
 
 struct PlanSlot: Identifiable, Equatable {
@@ -674,6 +703,48 @@ enum DB {
         return String(cString: c)
     }
 
+    static func dayKey(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f.string(from: d)
+    }
+
+    static func planTimes(_ day: String) -> [String] {
+        guard let v = setting("plan:\(day)"), let bar = v.firstIndex(of: "|") else { return [] }
+        return v[v.index(after: bar)...].split(separator: ",").map(String.init)
+    }
+
+    /// Hàng chờ (bài đã duyệt, cũ trước)
+    static func queue() -> [(Int64, String)] {
+        guard FileManager.default.fileExists(atPath: path) else { return [] }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_close(db) }
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        guard sqlite3_prepare_v2(db, "SELECT id, source_title FROM posts WHERE status='approved' ORDER BY approved_at, id", -1, &st, nil) == SQLITE_OK else { return [] }
+        var out: [(Int64, String)] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            out.append((sqlite3_column_int64(st, 0), sqlite3_column_text(st, 1).map { String(cString: $0) } ?? ""))
+        }
+        return out
+    }
+
+    /// Khung giờ còn lại hôm nay + ngày mai, ghép với bài trong hàng chờ theo thứ tự
+    static func upcomingSlots() -> [UpcomingSlot] {
+        let today = dayKey(Date())
+        let tomorrow = dayKey(Date().addingTimeInterval(86_400))
+        let fired = Set((setting("fired:\(today)") ?? "").split(separator: ",").map(String.init))
+        let now = hmNow()
+        var slots: [(String, String)] = planTimes(today).filter { $0 > now && !fired.contains($0) }.map { ("hôm nay", $0) }
+        slots += planTimes(tomorrow).map { ("ngày mai", $0) }
+        let q = queue()
+        return slots.enumerated().map { i, s in
+            UpcomingSlot(day: s.0, time: s.1, postId: i < q.count ? q[i].0 : nil, title: i < q.count ? q[i].1 : nil)
+        }
+    }
+
     /// Lịch hôm nay do lõi bốc (lưu ở settings `plan:YYYY-MM-DD` dạng "chữ-ký|HH:MM,HH:MM")
     static func todayPlan() -> [PlanSlot] {
         let f = DateFormatter()
@@ -719,8 +790,13 @@ extension AppSettings {
 
     var hasClaude: Bool { !anthropicKey.trimmingCharacters(in: .whitespaces).isEmpty }
     var hasFreeAI: Bool {
-        [geminiKey, groqKey, openrouterKey].contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty } || ollamaOn
+        [geminiKey, groqKey, openrouterKey].contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty } || ollamaOn || lmstudioOn
     }
+    /// Số bài mỗi ngày theo lịch
+    var perDay: Int {
+        scheduleMode == "fixed" ? postTimes.split(separator: ",").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count : postsPerDay
+    }
+
     /// Có AI để viết bài (miễn phí hoặc Claude)
     var hasAI: Bool { hasFreeAI || (hasClaude && useClaude) }
     var hasTelegram: Bool { !telegramToken.trimmingCharacters(in: .whitespaces).isEmpty && Int64(telegramChatId.trimmingCharacters(in: .whitespaces)) != nil }

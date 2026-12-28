@@ -48,6 +48,7 @@ impl Db {
         // cột thêm ở bản sau — lỗi "duplicate column" khi đã có thì bỏ qua
         let _ = c.execute("ALTER TABLE posts ADD COLUMN sources TEXT", []);
         let _ = c.execute("ALTER TABLE posts ADD COLUMN llm TEXT", []);
+        let _ = c.execute("ALTER TABLE posts ADD COLUMN approved_at TEXT", []);
         Ok(Self(Mutex::new(c)))
     }
 
@@ -128,6 +129,37 @@ impl Db {
             params![id, fb_id, now()],
         )?;
         Ok(())
+    }
+
+    /// Duyệt: bài nháp/chờ duyệt → "approved" (vào hàng chờ đăng)
+    pub fn approve(&self, id: i64) -> Result<bool> {
+        let c = self.0.lock().unwrap();
+        let n = c.execute(
+            "UPDATE posts SET status='approved', approved_at=?2 WHERE id=?1 AND status IN ('draft','pending')",
+            params![id, now()],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Hàng chờ đăng: bài đã duyệt, cũ trước
+    pub fn queue(&self) -> Vec<(i64, String)> {
+        let c = self.0.lock().unwrap();
+        let mut st = match c.prepare("SELECT id, source_title FROM posts WHERE status='approved' ORDER BY approved_at, id") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    /// Bài chưa đăng còn dùng được (đã duyệt + đang chờ duyệt + nháp)
+    pub fn unpublished_count(&self) -> usize {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT COUNT(*) FROM posts WHERE status IN ('approved','pending','draft')", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
+    }
+
+    pub fn pending_count(&self) -> usize {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT COUNT(*) FROM posts WHERE status='pending'", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
     }
 
     pub fn set_images(&self, id: i64, images: &str) -> Result<()> {

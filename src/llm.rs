@@ -20,6 +20,8 @@ pub struct Llm {
     bad_models: Mutex<HashMap<(String, String), chrono::DateTime<chrono::Local>>>,
     /// nhà đã hết lượt / lỗi xác thực hôm nay → bỏ qua tới hết ngày
     exhausted: Mutex<HashMap<String, chrono::NaiveDate>>,
+    /// LM Studio: model đã nạp sẵn với ngữ cảnh 16K trong lần chạy này
+    lms_loaded: Mutex<std::collections::HashSet<String>>,
 }
 
 pub struct Answer {
@@ -64,6 +66,36 @@ fn truncate_chars(s: &str, ratio: f32) -> String {
 /// Ollama chạy trên máy (cổng 11434) — dùng API riêng để đặt cửa sổ ngữ cảnh lớn
 fn is_ollama(base_url: &str) -> bool {
     base_url.contains(":11434") || base_url.to_lowercase().contains("ollama")
+}
+
+/// LM Studio chạy trên máy (cổng 1234)
+fn is_lmstudio(base_url: &str) -> bool {
+    let l = base_url.to_lowercase();
+    l.contains(":1234") || l.contains("lmstudio") || l.contains("lm-studio")
+}
+
+/// Chạy model trên máy (không giới hạn lượt, nhưng chậm hơn) → cho thời gian chờ dài hơn
+fn is_local(base_url: &str) -> bool {
+    is_ollama(base_url) || is_lmstudio(base_url) || base_url.contains("localhost") || base_url.contains("127.0.0.1")
+}
+
+/// Đường dẫn CLI `lms` của LM Studio (có sau khi mở LM Studio lần đầu)
+fn lms_cli() -> Option<std::path::PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    let p = std::path::PathBuf::from(home).join(".lmstudio/bin/lms");
+    p.exists().then_some(p)
+}
+
+async fn run_lms(args: &[&str], secs: u64) -> Result<String> {
+    let cli = lms_cli().ok_or_else(|| anyhow!("không thấy lệnh lms (mở LM Studio một lần để cài)"))?;
+    let out = tokio::time::timeout(Duration::from_secs(secs), tokio::process::Command::new(cli).args(args).output())
+        .await
+        .map_err(|_| anyhow!("lms {} quá lâu", args.join(" ")))??;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        bail!("lms {}: {}", args.join(" "), text.trim());
+    }
+    Ok(text)
 }
 
 fn ollama_root(base_url: &str) -> String {
@@ -140,6 +172,12 @@ fn pick_models(base_url: &str, ids: &[String]) -> Vec<String> {
         for m in &free {
             push(m);
         }
+    } else if is_lmstudio(base_url) {
+        for pref in ["gemma-4", "gemma4", "gemma-3", "gemma3", "qwen3", "qwen2.5", "llama"] {
+            for m in usable.iter().filter(|m| m.to_lowercase().contains(pref)) {
+                push(m);
+            }
+        }
     } else if is_ollama(base_url) {
         // máy 24 GB: Gemma 4 12B / Qwen ≤ 14B là vừa; ưu tiên Gemma (tiếng Việt tốt)
         for pref in ["gemma4", "gemma3", "qwen3", "qwen2.5", "llama"] {
@@ -174,6 +212,7 @@ impl Llm {
             resolved: Mutex::new(HashMap::new()),
             bad_models: Mutex::new(HashMap::new()),
             exhausted: Mutex::new(HashMap::new()),
+            lms_loaded: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -279,8 +318,12 @@ impl Llm {
         if is_ollama(&p.base_url) {
             return self.call_ollama(p, &model, &system, &user, a.schema.is_some()).await;
         }
+        if is_lmstudio(&p.base_url) {
+            self.ensure_lmstudio_loaded(p, &model).await;
+        }
         let mut use_format = a.schema.is_some();
         let url = format!("{}/chat/completions", p.base_url.trim_end_matches('/'));
+        let timeout = Duration::from_secs(if is_local(&p.base_url) { 600 } else { 150 });
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -292,7 +335,7 @@ impl Llm {
             if use_format {
                 body["response_format"] = json!({"type": "json_object"});
             }
-            let mut rb = self.http.post(&url).json(&body);
+            let mut rb = self.http.post(&url).timeout(timeout).json(&body);
             if !p.api_key.is_empty() {
                 rb = rb.bearer_auth(&p.api_key);
             }
@@ -352,6 +395,45 @@ impl Llm {
                 _ => {
                     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     return Err(Fail::Next(format!("HTTP {status}: {}", one_line.chars().take(200).collect::<String>())));
+                }
+            }
+        }
+    }
+
+    /// LM Studio nạp model theo yêu cầu với ngữ cảnh mặc định ~4K → tự nạp trước bằng `lms` với 16K
+    async fn ensure_lmstudio_loaded(&self, p: &LlmProvider, model: &str) {
+        let key = format!("{}|{model}", p.name);
+        if self.lms_loaded.lock().unwrap().contains(&key) {
+            return;
+        }
+        let _ = run_lms(&["unload", "--all"], 60).await;
+        match run_lms(&["load", model, "--context-length", "16384", "--yes"], 300).await {
+            Ok(_) => tracing::info!("LM Studio: đã nạp {model} (ngữ cảnh 16K)"),
+            Err(e) => tracing::warn!("LM Studio: không nạp sẵn được {model}, dùng nạp tự động: {e:#}"),
+        }
+        self.lms_loaded.lock().unwrap().insert(key);
+    }
+
+    /// Nhả RAM model chạy trên máy (gọi sau khi viết xong lô)
+    pub async fn release(&self) {
+        for p in &self.providers {
+            if is_lmstudio(&p.base_url) && !self.lms_loaded.lock().unwrap().is_empty() {
+                match run_lms(&["unload", "--all"], 60).await {
+                    Ok(_) => tracing::info!("LM Studio: đã nhả RAM"),
+                    Err(e) => tracing::warn!("LM Studio: không nhả được RAM: {e:#}"),
+                }
+                self.lms_loaded.lock().unwrap().clear();
+            }
+            if is_ollama(&p.base_url) {
+                let models = self.resolved.lock().unwrap().get(&p.name).cloned().unwrap_or_default();
+                for m in models {
+                    let _ = self
+                        .http
+                        .post(format!("{}/api/generate", ollama_root(&p.base_url)))
+                        .timeout(Duration::from_secs(20))
+                        .json(&json!({"model": m, "keep_alive": 0}))
+                        .send()
+                        .await;
                 }
             }
         }
@@ -558,6 +640,14 @@ mod tests {
         assert_eq!(pick_models("http://localhost:11434/v1", &ids)[0], "gemma4:12b");
         let groq: Vec<String> = ["canopylabs/orpheus-v1-english", "openai/gpt-oss-120b"].iter().map(|s| s.to_string()).collect();
         assert!(!pick_models("https://api.groq.com/openai/v1", &groq).iter().any(|m| m.contains("orpheus")));
+    }
+
+    #[test]
+    fn lmstudio_prefers_gemma4_skips_embeddings() {
+        let ids: Vec<String> = ["text-embedding-nomic-embed-text-v1.5", "qwen/qwen3-14b", "google/gemma-4-12b"].iter().map(|s| s.to_string()).collect();
+        let l = pick_models("http://localhost:1234/v1", &ids);
+        assert_eq!(l[0], "google/gemma-4-12b");
+        assert!(!l.iter().any(|m| m.contains("embed")));
     }
 
     #[test]

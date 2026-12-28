@@ -141,6 +141,7 @@ func postStatus(_ s: String) -> (String, String, Color) {
     switch s {
     case "published": return ("Đã đăng", "checkmark.circle.fill", Theme.success)
     case "pending": return ("Chờ duyệt", "clock", Theme.warning)
+    case "approved": return ("Chờ đăng", "calendar.badge.clock", Theme.success)
     case "rewriting": return ("Đang viết lại", "pencil", Theme.warning)
     case "publishing": return ("Đang đăng", "arrow.up.circle", Theme.brandText)
     case "rejected": return ("Đã bỏ", "xmark.circle", Theme.neutral)

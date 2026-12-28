@@ -128,6 +128,36 @@ pub fn next_slot(db: &Db, p: &Page) -> Option<String> {
     plan_for(db, p, tomorrow).first().map(|m| format!("{} ngày mai", fmt_hm(*m)))
 }
 
+/// Đến giờ viết lô hôm nay chưa (mỗi ngày 1 lần; máy ngủ lỡ giờ thì chạy khi thức dậy, trước nửa đêm)
+pub fn batch_due(db: &Db, p: &Page) -> bool {
+    if !p.batch_mode {
+        return false;
+    }
+    let Some(at) = parse_hm(&p.batch_time) else { return false };
+    let now = Local::now();
+    let cur = now.hour() * 60 + now.minute();
+    let key = format!("batch:{}", now.date_naive());
+    if cur < at || db.get_setting(&key).is_some() {
+        return false;
+    }
+    let _ = db.set_setting(&key, &fmt_hm(cur));
+    true
+}
+
+/// Các khung giờ đăng sắp tới (hôm nay còn lại + ngày mai), dạng ("hôm nay"/"ngày mai", "HH:MM")
+pub fn upcoming(db: &Db, p: &Page) -> Vec<(String, String)> {
+    let now = Local::now();
+    let day = now.date_naive();
+    let cur = now.hour() * 60 + now.minute();
+    let done = fired(db, day);
+    let mut out: Vec<(String, String)> =
+        plan_for(db, p, day).into_iter().filter(|m| *m > cur && !done.contains(m)).map(|m| ("hôm nay".to_string(), fmt_hm(m))).collect();
+    if let Some(t) = day.succ_opt() {
+        out.extend(plan_for(db, p, t).into_iter().map(|m| ("ngày mai".to_string(), fmt_hm(m))));
+    }
+    out
+}
+
 pub fn today_summary(db: &Db, p: &Page) -> String {
     let day = Local::now().date_naive();
     let done = fired(db, day);

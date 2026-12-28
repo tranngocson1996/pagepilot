@@ -59,6 +59,11 @@ pub struct Page {
     pub window_end: String,
     #[serde(default = "d_gap")]
     pub min_gap_minutes: u32,
+    /// Viết theo lô: đến `batch_time` viết đủ bài cho ngày hôm sau, bài duyệt xong vào hàng chờ
+    #[serde(default = "d_true")]
+    pub batch_mode: bool,
+    #[serde(default = "d_batch_time")]
+    pub batch_time: String,
     #[serde(default)]
     pub auto_publish: bool,
     #[serde(default = "d_min_score")]
@@ -199,6 +204,7 @@ pub struct Secrets {
 fn d_language() -> String { "Tiếng Việt".into() }
 fn d_length() -> String { "150-250 từ".into() }
 fn d_times() -> Vec<String> { vec!["07:30".into(), "12:00".into(), "20:30".into()] }
+fn d_batch_time() -> String { "22:00".into() }
 fn d_auto() -> String { "auto".into() }
 fn d_true() -> bool { true }
 fn d_mode() -> String { "random".into() }
@@ -212,6 +218,17 @@ fn d_hn() -> usize { 30 }
 fn d_gh() -> usize { 20 }
 fn d_gh_days() -> i64 { 7 }
 fn d_graph() -> String { "v24.0".into() }
+
+impl Page {
+    /// Số bài mỗi ngày theo cài đặt lịch
+    pub fn per_day(&self) -> usize {
+        if self.schedule_mode == "fixed" {
+            self.post_times.len()
+        } else {
+            self.posts_per_day as usize
+        }
+    }
+}
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {

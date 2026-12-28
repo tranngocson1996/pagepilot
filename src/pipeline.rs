@@ -2,6 +2,7 @@
 use crate::claude::Ask;
 use crate::llm::Llm;
 use crate::media::{self, SourcePage};
+use crate::schedule;
 use crate::config::Config;
 use crate::db::Db;
 use crate::facebook::Fb;
@@ -462,11 +463,16 @@ pub async fn rewrite(app: &App, id: i64, feedback: &str) -> Result<()> {
     send_for_approval(app, id, None).await
 }
 
-/// Tự đăng (chế độ auto) hoặc gửi Telegram chờ duyệt
+/// Tự đăng / vào hàng chờ (chế độ auto) hoặc gửi Telegram chờ duyệt
 pub async fn deliver(app: &App, id: i64) -> Result<()> {
     let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
     if app.auto_mode() {
         if p.score >= app.cfg.page.min_score {
+            if app.cfg.page.batch_mode {
+                app.db.approve(id)?;
+                tracing::info!("Bài #{id} đủ điểm → vào hàng chờ đăng");
+                return Ok(());
+            }
             return publish(app, id).await;
         }
         return send_for_approval(app, id, Some("⚠️ Chế độ tự động nhưng bài chưa đủ điểm, cần bạn duyệt tay.")).await;
@@ -490,21 +496,119 @@ pub async fn send_for_approval(app: &App, id: i64, note: Option<&str>) -> Result
         app.tg.send_photo(one, &caption).await?;
     }
     let text = format!("{}\n\n— Trả lời (reply) tin này để yêu cầu sửa —", truncate(&p.body, 3800));
-    let buttons = json!([[
-        {"text": "✅ Đăng", "callback_data": format!("ok:{id}")},
-        {"text": "🔁 Viết lại", "callback_data": format!("re:{id}")},
-        {"text": "❌ Bỏ", "callback_data": format!("no:{id}")}
-    ]]);
+    let buttons = if app.cfg.page.batch_mode {
+        json!([
+            [
+                {"text": "✅ Duyệt (đăng theo lịch)", "callback_data": format!("ok:{id}")},
+                {"text": "🚀 Đăng ngay", "callback_data": format!("now:{id}")}
+            ],
+            [
+                {"text": "🔁 Viết lại", "callback_data": format!("re:{id}")},
+                {"text": "❌ Bỏ", "callback_data": format!("no:{id}")}
+            ]
+        ])
+    } else {
+        json!([[
+            {"text": "✅ Đăng", "callback_data": format!("ok:{id}")},
+            {"text": "🔁 Viết lại", "callback_data": format!("re:{id}")},
+            {"text": "❌ Bỏ", "callback_data": format!("no:{id}")}
+        ]])
+    };
     let msg = app.tg.send_with_buttons(&text, buttons).await?;
     app.db.set_tg_msg(id, msg)?;
     app.db.set_status(id, "pending")?;
     Ok(())
 }
 
+/// Duyệt bài: chế độ lô → vào hàng chờ, báo giờ dự kiến; không theo lô → đăng ngay
+pub async fn approve(app: &App, id: i64) -> Result<String> {
+    if !app.cfg.page.batch_mode {
+        publish(app, id).await?;
+        return Ok(format!("Đã đăng bài #{id}"));
+    }
+    let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
+    if !app.db.approve(id)? {
+        bail!("Bài #{id} đang ở trạng thái '{}', không duyệt được", p.status);
+    }
+    if let Some(m) = p.tg_msg_id {
+        app.tg.remove_buttons(m).await;
+    }
+    let pos = app.db.queue().iter().position(|(q, _)| *q == id).unwrap_or(0);
+    let when = schedule::upcoming(&app.db, &app.cfg.page).get(pos).map(|(d, t)| format!("{t} {d}")).unwrap_or_else(|| "khung giờ kế tiếp".into());
+    let msg = format!("🗓 Đã duyệt bài #{id}, sẽ đăng lúc {when}");
+    let _ = app.tg.send_text(&msg).await;
+    Ok(msg)
+}
+
+/// Đến khung giờ đăng: lấy bài đầu hàng chờ để đăng.
+/// Hàng chờ trống (lỡ giờ viết lô, chưa duyệt…) → viết 1 bài ngay để không bỏ trống lượt.
+pub async fn publish_next(app: &App) -> Result<()> {
+    if !app.cfg.page.batch_mode {
+        return run_once(app).await;
+    }
+    if let Some((id, _)) = app.db.queue().first().cloned() {
+        return publish(app, id).await;
+    }
+    let pending = app.db.pending_count();
+    if pending > 0 {
+        let _ = app.tg.send_text(&format!("⏰ Đến giờ đăng nhưng hàng chờ trống. Còn {pending} bài chờ bạn duyệt — bấm ✅ để đăng ở lượt sau.")).await;
+        return Ok(());
+    }
+    tracing::info!("Hàng chờ trống, viết bài ngay cho lượt này");
+    let id = generate(app).await?;
+    app.llm.release().await;
+    deliver(app, id).await?;
+    // chế độ tự động: bài vừa vào hàng chờ thì đăng luôn cho đúng lượt
+    if let Some((qid, _)) = app.db.queue().first().cloned() {
+        if qid == id {
+            publish(app, id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Viết lô cho ngày hôm sau: đủ số bài theo cài đặt (trừ bài chưa đăng còn tồn), rồi nhả RAM model local
+pub async fn run_batch(app: &App, force_count: Option<usize>) -> Result<usize> {
+    let want = force_count.unwrap_or_else(|| app.cfg.page.per_day().saturating_sub(app.db.unpublished_count()));
+    if want == 0 {
+        tracing::info!("Đủ bài cho ngày mai rồi, không viết thêm");
+        return Ok(0);
+    }
+    let _ = app.tg.send_text(&format!("✍️ Bắt đầu viết lô {want} bài cho lịch sắp tới…")).await;
+    let started = std::time::Instant::now();
+    let mut made = 0;
+    let mut errors = vec![];
+    for i in 1..=want {
+        tracing::info!("Lô: bài {i}/{want}");
+        match generate(app).await {
+            Ok(id) => {
+                made += 1;
+                if let Err(e) = deliver(app, id).await {
+                    errors.push(format!("bài #{id}: {e:#}"));
+                }
+            }
+            Err(e) => {
+                tracing::error!("Lô: lỗi bài {i}: {e:#}");
+                errors.push(format!("bài {i}: {e:#}"));
+            }
+        }
+    }
+    app.llm.release().await;
+    let mins = started.elapsed().as_secs_f32() / 60.0;
+    let slots = schedule::upcoming(&app.db, &app.cfg.page).iter().map(|(d, t)| format!("{t} {d}")).take(want + 3).collect::<Vec<_>>().join(", ");
+    let mut msg = format!("📦 Xong lô: {made}/{want} bài trong {mins:.1} phút.\n🗓 Khung giờ đăng: {slots}");
+    if !errors.is_empty() {
+        msg += &format!("\n⚠️ Lỗi: {}", truncate(&errors.join("; "), 600));
+    }
+    tracing::info!("{msg}");
+    let _ = app.tg.send_text(&msg).await;
+    Ok(made)
+}
+
 pub async fn publish(app: &App, id: i64) -> Result<()> {
     let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
     let from = p.status.as_str();
-    if !matches!(from, "draft" | "pending") || !app.db.transition(id, from, "publishing")? {
+    if !matches!(from, "draft" | "pending" | "approved") || !app.db.transition(id, from, "publishing")? {
         bail!("Bài #{id} đang ở trạng thái '{}', không đăng được", p.status);
     }
     if let Some(m) = p.tg_msg_id {
@@ -519,7 +623,7 @@ pub async fn publish(app: &App, id: i64) -> Result<()> {
             Ok(())
         }
         Err(e) => {
-            app.db.set_status(id, "pending")?;
+            app.db.set_status(id, if from == "approved" { "approved" } else { "pending" })?;
             Err(e)
         }
     }
