@@ -363,6 +363,44 @@ async fn make_images(app: &App, d: &Draft, pages: &[SourcePage], url: &str) -> R
     make_card(app, d, url)
 }
 
+/// Làm lại ảnh cho 1 bài theo cài đặt hiện tại (lọc ảnh trùng, watermark mới)
+pub async fn reimage(app: &App, id: i64) -> Result<usize> {
+    let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
+    if p.status == "published" {
+        bail!("Bài #{id} đã đăng, không đổi ảnh được");
+    }
+    let srcs: Vec<String> = p.sources.lines().map(String::from).filter(|l| !l.is_empty()).collect();
+    let srcs = if srcs.is_empty() { vec![p.source_url.clone()] } else { srcs };
+    let mut pages = vec![];
+    for u in &srcs {
+        match media::fetch_source(u).await {
+            Ok(pg) => pages.push(pg),
+            Err(e) => tracing::warn!("Không đọc được {u}: {e:#}"),
+        }
+    }
+    // ảnh tự tạo cần tiêu đề — lấy câu đầu của bài
+    let first = p.body.lines().find(|l| !l.trim().is_empty()).unwrap_or(&p.source_title);
+    let d = Draft {
+        provider: String::new(),
+        post: String::new(),
+        image_title: truncate(first, 60),
+        image_subtitle: String::new(),
+        score: p.score,
+        rounds: 0,
+        fixes: String::new(),
+    };
+    let imgs = make_images(app, &d, &pages, &p.source_url).await?;
+    let n = imgs.lines().count();
+    app.db.set_images(id, &imgs)?;
+    // xoá file ảnh cũ không còn dùng
+    for old in p.images() {
+        if !imgs.contains(old.to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    Ok(n)
+}
+
 // ---------------- API cho main ----------------
 
 /// Tạo 1 bài mới, lưu DB, trả về id

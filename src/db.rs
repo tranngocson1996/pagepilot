@@ -130,6 +130,12 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_images(&self, id: i64, images: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("UPDATE posts SET image_path=?2 WHERE id=?1", params![id, images])?;
+        Ok(())
+    }
+
     pub fn set_tg_msg(&self, id: i64, msg: i64) -> Result<()> {
         let c = self.0.lock().unwrap();
         c.execute("UPDATE posts SET tg_msg_id=?2 WHERE id=?1", params![id, msg])?;

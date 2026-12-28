@@ -583,6 +583,14 @@ struct PostDetailView: View {
                         } label: { Label("Mở ảnh (\(d.images.count))", systemImage: "photo.on.rectangle") }
                             .fixedSize()
                     }
+                    if editable {
+                        Button { runner.postAction(d.id, "reimage", label: "Làm lại ảnh") } label: {
+                            Label("Làm lại ảnh", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .fixedSize()
+                        .disabled(runner.busyTask != nil)
+                        .help("Lấy lại ảnh từ nguồn, bỏ ảnh trùng, đóng watermark theo cài đặt hiện tại")
+                    }
                     Spacer(minLength: 0)
                     if editable {
                         Button("Bỏ bài", role: .destructive) { runner.postAction(d.id, "reject", label: "Bỏ") }
@@ -641,7 +649,7 @@ struct PostDetailView: View {
             .padding(Theme.Space.xxl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: d.id) {
+        .task(id: d.images) {
             copied = false
             images = d.images.compactMap { NSImage(contentsOfFile: $0) }
         }
@@ -1038,11 +1046,9 @@ struct SettingsView: View {
                 }
                 HStack {
                     TextField("Watermark trái dưới", text: $store.s.watermarkText, prompt: Text("@tenpage"))
-                    TextField("Watermark phải dưới", text: $store.s.watermarkRight, prompt: Text("Fb Tên Page"))
+                    TextField("Watermark phải dưới", text: $store.s.watermarkRight, prompt: Text(store.s.fbPageName.isEmpty ? "Fb Tên Page" : "Mặc định: Fb \(store.s.fbPageName)"))
                 }
-                if !store.s.fbPageName.isEmpty && store.s.watermarkRight.isEmpty {
-                    Button("Điền \"Fb \(store.s.fbPageName)\" vào góc phải") { store.s.watermarkRight = "Fb \(store.s.fbPageName)" }
-                }
+
                 if store.s.imageMode == "source" {
                     Toggle("Repo GitHub: chụp README trong khung cửa sổ Mac", isOn: $store.s.readmeShot)
                     FieldHelp(text: "Dùng Chrome/Edge có sẵn trên máy, chạy ngầm với hồ sơ riêng, không đụng trình duyệt của bạn.")

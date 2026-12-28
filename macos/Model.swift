@@ -254,7 +254,7 @@ extension AppSettings {
         logo_path = \(q(logoPath))
         mode = \(q(imageMode))
         max_images = \(maxImages)
-        watermark_right = \(q(watermarkRight))
+        watermark_right = \(q(effectiveWatermarkRight))
         watermark_tile = \(watermarkTile)
         readme_screenshot = \(readmeShot)
         font_family = "Arial, Helvetica, DejaVu Sans, Noto Sans, sans-serif"
@@ -710,6 +710,13 @@ enum Schedule {
 }
 
 extension AppSettings {
+    /// Watermark góc phải: trống thì dùng "Fb <tên page>"
+    var effectiveWatermarkRight: String {
+        let w = watermarkRight.trimmingCharacters(in: .whitespaces)
+        if !w.isEmpty { return w }
+        return fbPageName.isEmpty ? "" : "Fb \(fbPageName)"
+    }
+
     var hasClaude: Bool { !anthropicKey.trimmingCharacters(in: .whitespaces).isEmpty }
     var hasFreeAI: Bool {
         [geminiKey, groqKey, openrouterKey].contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty } || ollamaOn

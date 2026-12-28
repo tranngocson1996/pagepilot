@@ -56,7 +56,7 @@ enum Cmd {
     FbPageInfo,
     /// Xem lịch đăng hôm nay (tạo lịch ngẫu nhiên nếu chưa có)
     Plan,
-    /// Thao tác với 1 bài: send (gửi duyệt Telegram) | publish (đăng ngay) | reject (bỏ)
+    /// Thao tác với 1 bài: send (gửi duyệt Telegram) | publish (đăng ngay) | reimage (làm lại ảnh) | reject (bỏ)
     Post {
         #[arg(long)]
         id: i64,
@@ -171,6 +171,10 @@ async fn main() -> Result<()> {
                         "publish" => {
                             pipeline::publish(&app, id).await?;
                             println!("Đã đăng bài #{id}");
+                        }
+                        "reimage" => {
+                            let n = pipeline::reimage(&app, id).await?;
+                            println!("Đã làm lại ảnh bài #{id}: {n} ảnh");
                         }
                         "reject" => {
                             if !(app.db.transition(id, "pending", "rejected")? || app.db.transition(id, "draft", "rejected")?) {
