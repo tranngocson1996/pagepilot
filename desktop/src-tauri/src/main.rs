@@ -452,6 +452,9 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        // tự cập nhật: tải bản mới từ repo pagepilot-releases (có chữ ký), cài rồi mở lại
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(St { data_dir: data_dir.clone(), logs: log_sink.clone(), daemon: Mutex::new(None), busy: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             get_settings,

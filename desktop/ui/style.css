@@ -90,7 +90,8 @@ h1 { font-size: 28px; margin: 0 0 4px; }
 .tag.ok { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
 .tag.warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
 .tag.brand { color: var(--brand-text); background: var(--brand-soft); }
-.tag.neutral { color: var(--muted); background: color-mix(in srgb, var(--muted) 14%, transparent); }
+.tag.neutral { color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
+.tag.info { color: var(--brand-text); background: var(--brand-soft); }
 
 /* Hero */
 .hero { display: flex; align-items: center; gap: 16px; padding: 22px; }
@@ -101,7 +102,11 @@ h1 { font-size: 28px; margin: 0 0 4px; }
 /* Danh sách */
 .list-row { display: flex; align-items: center; gap: 12px; padding: 8px 4px; border-radius: var(--radius-sm); cursor: pointer; }
 .list-row:hover { background: var(--brand-soft); }
-.score { min-width: 38px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; border-radius: var(--radius-sm); padding: 4px 0; }
+.score { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 26px; flex: none; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; border-radius: var(--radius-sm); }
+.score.ok { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.score.warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
+/* nhãn trạng thái: chấm màu + chữ, cùng một kiểu cho mọi trạng thái */
+.tag .pip { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .tile { all: unset; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }

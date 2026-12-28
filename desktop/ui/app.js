@@ -48,20 +48,21 @@ document.addEventListener("click", (e) => {
 });
 
 // ---------------- Trạng thái ----------------
+// Trạng thái bài: chấm màu + chữ (không dùng emoji để đồng bộ trên Mac/Windows)
 const STATUS_LABEL = {
-  published: ["Đã đăng", "✓", "ok"],
-  pending: ["Chờ duyệt", "◷", "warn"],
-  approved: ["Chờ đăng", "🗓", "ok"],
-  rewriting: ["Đang viết lại", "✎", "warn"],
-  publishing: ["Đang đăng", "↑", "brand"],
-  rejected: ["Đã bỏ", "✕", "neutral"],
-  draft: ["Nháp", "▢", "neutral"],
+  published: ["Đã đăng", "ok"],
+  approved: ["Chờ đăng", "info"],
+  pending: ["Chờ duyệt", "warn"],
+  rewriting: ["Đang viết lại", "warn"],
+  publishing: ["Đang đăng", "info"],
+  rejected: ["Đã bỏ", "neutral"],
+  draft: ["Nháp", "neutral"],
 };
 const tag = (status) => {
-  const [l, i, c] = STATUS_LABEL[status] || STATUS_LABEL.draft;
-  return `<span class="tag ${c}"><span aria-hidden="true">${i}</span>${l}</span>`;
+  const [l, c] = STATUS_LABEL[status] || STATUS_LABEL.draft;
+  return `<span class="tag ${c}"><span class="pip" aria-hidden="true"></span>${l}</span>`;
 };
-const scoreBox = (s) => `<span class="score tag ${s >= (CFG?.page.min_score ?? 80) ? "ok" : "warn"}" aria-label="Điểm ${s} trên 100">${s}</span>`;
+const scoreBox = (s) => `<span class="score ${s >= (CFG?.page.min_score ?? 80) ? "ok" : "warn"}" aria-label="Điểm ${s} trên 100">${s}</span>`;
 
 function hasAI() {
   return (CFG?.llm || []).length > 0 || (CFG?.models.use_claude && CFG?.secrets.anthropic_api_key);
@@ -127,7 +128,7 @@ function renderQueue() {
   const up = STATUS.upcoming || [];
   el.innerHTML = `<div class="row between"><h3 style="margin:0">Lịch đăng sắp tới</h3><div class="row"><span class="muted">Viết lô lúc ${esc(CFG.page.batch_time)}</span><button class="btn" id="q-batch">Viết lô ngay</button></div></div>` +
     (up.length === 0 ? `<div class="muted" style="margin-top:8px">Chưa có lịch. Bấm Bắt đầu chạy hoặc Viết lô ngay để app bốc giờ đăng.</div>` :
-      up.slice(0, 6).map((s) => `<div class="list-row" ${s.post_id ? `data-post="${s.post_id}"` : ""}><div style="width:72px"><b>${esc(s.time)}</b><div class="muted small">${esc(s.day)}</div></div>${s.post_id ? `<span class="tag ok">#${s.post_id}</span><span class="ellipsis" style="flex:1">${esc(s.title)}</span><span class="muted">›</span>` : `<span class="muted">Trống — ${STATUS.stats.pending > 0 ? `còn ${STATUS.stats.pending} bài chờ bạn duyệt` : "app sẽ viết bài lúc đến giờ"}</span>`}</div>`).join(""));
+      up.slice(0, 6).map((s) => `<div class="list-row" ${s.post_id ? `data-post="${s.post_id}"` : ""}><div style="width:72px"><b>${esc(s.time)}</b><div class="muted small">${esc(s.day)}</div></div>${s.post_id ? `<span class="tag info">#${s.post_id}</span><span class="ellipsis" style="flex:1">${esc(s.title)}</span><span class="muted">›</span>` : `<span class="muted">Trống — ${STATUS.stats.pending > 0 ? `còn ${STATUS.stats.pending} bài chờ bạn duyệt` : "app sẽ viết bài lúc đến giờ"}</span>`}</div>`).join(""));
   $("#q-batch").onclick = batchNow;
 }
 
@@ -184,7 +185,7 @@ function renderDetail(el, d) {
     <h2 style="margin:0 0 8px;font-size:20px">${esc(d.title)}</h2>
     <div class="row">${tag(d.status)}<span class="tag ${d.score >= CFG.page.min_score ? "ok" : "warn"}">★ ${d.score}/100</span></div>
     <div class="muted small" style="margin:6px 0 14px">#${d.id} · tạo lúc ${esc(d.created)}${d.llm ? " · viết bởi " + esc(d.llm) : ""}</div>
-    ${queued ? `<div class="row" style="margin-bottom:10px"><b style="color:var(--success)">🗓 ${d.slot ? "Sẽ đăng lúc " + esc(d.slot) : "Đang trong hàng chờ đăng"}</b><button class="btn" data-act="publish" data-needs-idle ${canPost ? "" : "disabled"}>Đăng ngay</button><button class="btn danger" data-act="reject" data-needs-idle>Bỏ khỏi hàng chờ</button></div>` : ""}
+    ${queued ? `<div class="row" style="margin-bottom:10px"><b style="color:var(--success)">${d.slot ? "Sẽ đăng lúc " + esc(d.slot) : "Đang trong hàng chờ đăng"}</b><button class="btn" data-act="publish" data-needs-idle ${canPost ? "" : "disabled"}>Đăng ngay</button><button class="btn danger" data-act="reject" data-needs-idle>Bỏ khỏi hàng chờ</button></div>` : ""}
     ${editable ? `<div class="row" style="margin-bottom:8px">
         ${CFG.page.batch_mode ? `<button class="btn primary" data-act="approve" data-needs-idle>Duyệt (đăng theo lịch)</button>` : ""}
         <button class="btn ${CFG.page.batch_mode ? "" : "primary"}" data-act="publish" data-needs-idle ${canPost ? "" : "disabled"} title="${esc(UI.fb?.issue || (hasFB() ? "Đăng ngay bài này" : "Chưa kết nối Facebook Page"))}">${CFG.page.batch_mode ? "Đăng ngay" : "Đăng lên Facebook"}</button>
@@ -411,6 +412,7 @@ async function renderSettings() {
       { k: "sources.github_new_repos", l: "Repo GitHub mới", t: "number", min: 0, max: 50 },
       { k: "secrets.github_token", l: "GitHub token", t: "password", ph: "Không bắt buộc" },
     ]],
+    ["⟳ Cập nhật", []],
     ["⚙ Nâng cao", [
       { k: "models.writer", l: "Model Claude (khi dùng Claude)", t: "select", opts: [["claude-opus-5-5", "claude-opus-5-5"], ["claude-sonnet-5-5", "claude-sonnet-5-5"], ["claude-haiku-5-5", "claude-haiku-5-5"]] },
       { k: "models.research_with_web_fetch", l: "Trang chặn đọc thì nhờ Claude đọc", t: "check" },
@@ -430,6 +432,7 @@ async function renderSettings() {
       if (title.includes("Telegram")) html += `<div class="field"><span></span><button class="btn" id="tg-get" ${CFG.secrets.telegram_bot_token ? "" : "disabled"}>Tự lấy chat_id</button></div>`;
       if (title.includes("Văn phong")) html += `<div class="field"><label for="ex">Bài mẫu của page</label><textarea class="prose" id="ex">${esc(examples)}</textarea><div class="help">Dán 3–5 bài muốn học giọng, cách nhau bằng dòng ---. AI chỉ học văn phong, không chép nội dung. <button class="linkbtn" id="ex-it">+ mẫu tin IT</button> · <button class="linkbtn" id="ex-tool">+ mẫu giới thiệu repo</button></div></div>`;
       if (title.includes("Ảnh")) html += `<div class="field"><label>Logo</label><div class="row"><span class="muted">${esc(CFG.image.logo_path ? CFG.image.logo_path.split(/[\\/]/).pop() : "Chưa chọn")}</span><button class="btn" id="logo-pick">Chọn…</button>${CFG.image.logo_path ? `<button class="btn danger" id="logo-clear">Bỏ</button>` : ""}<button class="btn" id="img-preview">Xem ảnh tự tạo mẫu</button></div></div>`;
+      if (title.includes("Cập nhật")) html += `<div class="field"><label>Phiên bản</label><div class="row"><b id="app-ver">…</b><button class="btn" id="upd-check">Kiểm tra cập nhật</button><button class="btn primary" id="upd-now" style="display:none">Cập nhật ngay</button></div><div class="help">App tự kiểm tra mỗi lần mở. Bản mới được ký số, app chỉ cài bản có chữ ký đúng.</div></div>`;
       if (title.includes("Lịch")) html += `<div class="field"><label for="autostart">Mở PagePilot khi đăng nhập máy</label><input type="checkbox" id="autostart" ${auto ? "checked" : ""}></div>`;
     }
     html += `</div>`;
@@ -458,6 +461,9 @@ async function renderSettings() {
   };
   $("#logo-clear") && ($("#logo-clear").onclick = () => { CFG.image.logo_path = ""; saveSoon(); renderSettings(); });
   $("#img-preview").onclick = async () => { const url = await call("preview_image"); go("preview"); $("#pv-out").innerHTML = `<div class="card"><img src="${url}" style="max-width:360px;border-radius:6px" alt="Ảnh mẫu"></div>`; };
+  T.app.getVersion().then((v) => ($("#app-ver").textContent = v));
+  $("#upd-check").onclick = async () => { const u = await checkUpdate(true); $("#upd-now").style.display = u ? "" : "none"; };
+  $("#upd-now").onclick = installUpdate;
   $("#autostart").onchange = async (e) => { try { e.target.checked ? await T.autostart.enable() : await T.autostart.disable(); toast(e.target.checked ? "Sẽ tự mở khi đăng nhập" : "Đã tắt tự mở"); } catch (x) { toast("Lỗi: " + x); } };
 }
 
@@ -527,6 +533,48 @@ function bindFB() {
   $("#fb-refresh") && ($("#fb-refresh").onclick = async () => { await call("fb_page_info", {}, "Đã làm mới"); renderSettings(); });
 }
 
+// ---------------- Cập nhật ----------------
+let pendingUpdate = null;
+async function checkUpdate(manual) {
+  try {
+    const u = await T.updater.check();
+    if (!u) {
+      if (manual) toast("Bạn đang dùng bản mới nhất");
+      $("#upd-banner").style.display = "none";
+      return null;
+    }
+    pendingUpdate = u;
+    $("#upd-title").textContent = `Có bản mới ${u.version} (đang dùng ${u.currentVersion})`;
+    $("#upd-notes").textContent = (u.body || "").split("\n")[0];
+    $("#upd-banner").style.display = "";
+    if (manual) toast(`Có bản mới ${u.version}`);
+    return u;
+  } catch (e) {
+    if (manual) toast("Không kiểm tra được cập nhật: " + e);
+    return null;
+  }
+}
+async function installUpdate() {
+  const u = pendingUpdate || (await checkUpdate(true));
+  if (!u) return;
+  if (!confirm(`Cập nhật lên ${u.version}? App sẽ tải về, cài và tự mở lại (chạy nền sẽ tự chạy lại).`)) return;
+  const btn = $("#upd-go");
+  btn.disabled = true;
+  let total = 0, got = 0;
+  try {
+    await u.downloadAndInstall((ev) => {
+      if (ev.event === "Started") total = ev.data.contentLength || 0;
+      if (ev.event === "Progress") { got += ev.data.chunkLength; btn.textContent = total ? `Đang tải ${Math.round((got * 100) / total)}%` : "Đang tải…"; }
+      if (ev.event === "Finished") btn.textContent = "Đang cài…";
+    });
+    await T.process.relaunch();
+  } catch (e) {
+    btn.disabled = false; btn.textContent = "Cập nhật ngay";
+    toast("Cập nhật lỗi: " + e);
+  }
+}
+$("#upd-go").onclick = installUpdate;
+
 // ---------------- Khởi động ----------------
 (async function init() {
   const s = await invoke("get_settings");
@@ -534,6 +582,8 @@ function bindFB() {
   await refresh();
   loadRecent();
   if (s.start) go(s.start);
+  checkUpdate(false);
+  setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
   if (hasFB()) invoke("fb_page_info").then(refresh).catch(() => {});
   setInterval(refresh, 3000);
   setInterval(() => { if ($("#p-log").classList.contains("active") || STATUS.busy) pollLogs(); }, 1500);
