@@ -332,6 +332,9 @@ final class Runner: ObservableObject {
     @Published var stats = Stats()
     @Published var posts: [PostRow] = []
     @Published var todayPlan: [PlanSlot] = []
+    /// Bài đang mở ở màn Bài viết
+    @Published var selectedPost: Int64?
+    @Published var allPosts: [PostRow] = []
     @Published var sampleImage: NSImage?
     /// Lỗi kết nối Facebook (thiếu quyền, token sai…) — nil là ổn
     @Published var fbIssue: String?
@@ -349,6 +352,8 @@ final class Runner: ObservableObject {
         if rows != posts { posts = rows }
         let plan = DB.todayPlan()
         if plan != todayPlan { todayPlan = plan }
+        let all = DB.posts(limit: 200)
+        if all != allPosts { allPosts = all }
     }
 
     func note(_ s: String) {
@@ -448,6 +453,11 @@ final class Runner: ObservableObject {
     }
 
     func cancelTask() { task?.terminate() }
+
+    /// Gửi duyệt / đăng / bỏ 1 bài (gọi lõi Rust)
+    func postAction(_ id: Int64, _ action: String, label: String) {
+        runTask("\(label) bài #\(id)", ["post", "--id", String(id), "--action", action])
+    }
 
     /// Lấy phần JSON sau dấu "JSON:" trong output của lõi
     static func jsonPayload(_ out: String) -> Data? {
@@ -553,6 +563,21 @@ struct PlanSlot: Identifiable, Equatable {
     let done: Bool
 }
 
+struct PostDetail: Equatable {
+    let id: Int64
+    let title: String
+    let score: Int
+    let status: String
+    let created: String
+    let body: String
+    let images: [String]
+    let sources: [String]
+    let llm: String
+    let rounds: Int
+    let fbId: String
+    let publishedAt: String
+}
+
 struct PostRow: Identifiable, Equatable {
     let id: Int64
     let title: String
@@ -589,13 +614,50 @@ enum DB {
         var rows: [PostRow] = []
         var st: OpaquePointer?
         defer { sqlite3_finalize(st) }
-        if sqlite3_prepare_v2(db, "SELECT id, source_title, score, status, created_at FROM posts ORDER BY id DESC LIMIT 8", -1, &st, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, "SELECT id, source_title, score, status, created_at FROM posts ORDER BY id DESC LIMIT 6", -1, &st, nil) == SQLITE_OK {
             while sqlite3_step(st) == SQLITE_ROW {
                 rows.append(PostRow(id: sqlite3_column_int64(st, 0), title: text(st, 1), score: Int(sqlite3_column_int64(st, 2)),
                                     status: text(st, 3), created: text(st, 4)))
             }
         }
         return (stats, rows)
+    }
+
+    static func posts(limit: Int) -> [PostRow] {
+        guard FileManager.default.fileExists(atPath: path) else { return [] }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_close(db) }
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        var rows: [PostRow] = []
+        let sql = "SELECT id, source_title, score, status, created_at FROM posts ORDER BY id DESC LIMIT \(limit)"
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
+        while sqlite3_step(st) == SQLITE_ROW {
+            func text(_ i: Int32) -> String { sqlite3_column_text(st, i).map { String(cString: $0) } ?? "" }
+            rows.append(PostRow(id: sqlite3_column_int64(st, 0), title: text(1), score: Int(sqlite3_column_int64(st, 2)), status: text(3), created: text(4)))
+        }
+        return rows
+    }
+
+    static func detail(_ id: Int64) -> PostDetail? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_close(db) }
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        let sql = "SELECT id, source_title, score, status, created_at, body, image_path, COALESCE(sources, source_url), COALESCE(llm,''), COALESCE(rounds,0), COALESCE(fb_id,''), COALESCE(published_at,'') FROM posts WHERE id=?1"
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_int64(st, 1, id)
+        guard sqlite3_step(st) == SQLITE_ROW else { return nil }
+        func text(_ i: Int32) -> String { sqlite3_column_text(st, i).map { String(cString: $0) } ?? "" }
+        return PostDetail(
+            id: id, title: text(1), score: Int(sqlite3_column_int64(st, 2)), status: text(3), created: text(4), body: text(5),
+            images: text(6).split(separator: "\n").map(String.init).filter { !$0.isEmpty },
+            sources: text(7).split(separator: "\n").map(String.init).filter { !$0.isEmpty },
+            llm: text(8), rounds: Int(sqlite3_column_int64(st, 9)), fbId: text(10), publishedAt: text(11)
+        )
     }
 
     static func setting(_ key: String) -> String? {

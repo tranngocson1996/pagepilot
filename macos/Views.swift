@@ -6,12 +6,13 @@ import UniformTypeIdentifiers
 import SwiftUI
 
 enum Screen: String, CaseIterable, Identifiable {
-    case overview, preview, log, settings
+    case overview, posts, preview, log, settings
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .overview: "Tổng quan"
+        case .posts: "Bài viết"
         case .preview: "Bài thử"
         case .log: "Nhật ký"
         case .settings: "Cài đặt"
@@ -21,6 +22,7 @@ enum Screen: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .overview: "square.grid.2x2"
+        case .posts: "tray.full"
         case .preview: "doc.richtext"
         case .log: "text.alignleft"
         case .settings: "gearshape"
@@ -48,6 +50,7 @@ struct RootView: View {
             Group {
                 switch screen ?? .overview {
                 case .overview: OverviewView(go: { screen = $0 })
+                case .posts: PostsView()
                 case .preview: PreviewView()
                 case .log: LogPage()
                 case .settings: SettingsView()
@@ -307,7 +310,13 @@ struct OverviewView: View {
 
     private var recent: some View {
         Card {
-            Text("Bài gần đây").font(.headline)
+            HStack {
+                Text("Bài gần đây").font(.headline)
+                Spacer()
+                if !runner.posts.isEmpty {
+                    Button("Xem tất cả") { go(.posts) }.buttonStyle(.link)
+                }
+            }
             if runner.posts.isEmpty {
                 HStack(spacing: Theme.Space.md) {
                     Image(systemName: "tray").font(.system(size: Theme.Icon.lg)).foregroundStyle(.tertiary)
@@ -317,7 +326,18 @@ struct OverviewView: View {
                 .padding(.vertical, Theme.Space.sm)
             } else {
                 ForEach(runner.posts) { p in
-                    PostRowView(p: p)
+                    Button {
+                        runner.selectedPost = p.id
+                        go(.posts)
+                    } label: {
+                        HStack {
+                            PostRowView(p: p)
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mở bài #\(p.id)")
                     if p.id != runner.posts.last?.id { Divider() }
                 }
             }
@@ -421,6 +441,216 @@ struct PostRowView: View {
             StatusLabel(text: label, icon: icon, color: color)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Bài viết
+
+struct PostsView: View {
+    @EnvironmentObject var runner: Runner
+    @State private var filter = "all"
+
+    private var filtered: [PostRow] {
+        switch filter {
+        case "pending": runner.allPosts.filter { $0.status == "pending" || $0.status == "draft" }
+        case "published": runner.allPosts.filter { $0.status == "published" }
+        default: runner.allPosts
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: Theme.Space.md) {
+                Text("Bài viết").font(.largeTitle.weight(.bold))
+                Picker("Lọc", selection: $filter) {
+                    Text("Tất cả").tag("all")
+                    Text("Chưa đăng").tag("pending")
+                    Text("Đã đăng").tag("published")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if filtered.isEmpty {
+                    Text("Chưa có bài nào.").foregroundStyle(.secondary).padding(.top, Theme.Space.lg)
+                    Spacer()
+                } else {
+                    List(filtered, selection: $runner.selectedPost) { p in
+                        PostListRow(p: p).tag(p.id)
+                    }
+                    .listStyle(.inset)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+                }
+            }
+            .padding(Theme.Space.xl)
+            .frame(width: 360)
+
+            Divider()
+
+            Group {
+                if let id = runner.selectedPost, let d = DB.detail(id) {
+                    PostDetailView(d: d)
+                } else {
+                    VStack(spacing: Theme.Space.md) {
+                        Image(systemName: "hand.point.left").font(.system(size: 34)).foregroundStyle(.tertiary)
+                        Text("Chọn một bài bên trái để xem").foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+        .onAppear {
+            runner.refresh()
+            if runner.selectedPost == nil { runner.selectedPost = runner.allPosts.first?.id }
+        }
+    }
+}
+
+struct PostListRow: View {
+    let p: PostRow
+
+    var body: some View {
+        let (label, icon, color) = postStatus(p.status)
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Text(p.title).lineLimit(2).font(.body.weight(.medium))
+            HStack(spacing: Theme.Space.sm) {
+                StatusLabel(text: label, icon: icon, color: color)
+                Text("\(p.score)/100").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Text("#\(p.id)").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, Theme.Space.xs)
+    }
+}
+
+struct PostDetailView: View {
+    let d: PostDetail
+    @EnvironmentObject var runner: Runner
+    @EnvironmentObject var store: SettingsStore
+    @State private var images: [NSImage] = []
+    @State private var confirmPublish = false
+    @State private var copied = false
+
+    private var editable: Bool { d.status == "draft" || d.status == "pending" }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.lg) {
+                // Đầu bài
+                VStack(alignment: .leading, spacing: Theme.Space.sm) {
+                    Text(d.title).font(.title2.weight(.bold)).textSelection(.enabled)
+                    HStack(spacing: Theme.Space.sm) {
+                        let (label, icon, color) = postStatus(d.status)
+                        StatusLabel(text: label, icon: icon, color: color)
+                        StatusLabel(text: "\(d.score)/100", icon: "star.fill", color: d.score >= store.s.minScore ? Theme.success : Theme.warning)
+                    }
+                    Text("#\(d.id) · tạo lúc \(d.created)\(d.llm.isEmpty ? "" : " · viết bởi \(d.llm)")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                // Thao tác chính
+                if editable {
+                    HStack(spacing: Theme.Space.sm) {
+                        Button("Đăng lên Facebook") { confirmPublish = true }
+                            .buttonStyle(.primary)
+                            .fixedSize()
+                            .disabled(!store.s.hasFacebook || runner.fbIssue != nil || runner.busyTask != nil)
+                            .help(runner.fbIssue ?? (store.s.hasFacebook ? "Đăng ngay bài này" : "Chưa kết nối Facebook Page"))
+                        Button("Gửi duyệt Telegram") { runner.postAction(d.id, "send", label: "Gửi duyệt") }
+                            .controlSize(.large)
+                            .fixedSize()
+                            .disabled(!store.s.hasTelegram || runner.busyTask != nil)
+                        Spacer(minLength: 0)
+                    }
+                    if let issue = runner.fbIssue {
+                        FieldHelp(text: issue, isError: true)
+                    }
+                }
+                // Thao tác phụ
+                HStack(spacing: Theme.Space.sm) {
+                    if d.status == "published", !d.fbId.isEmpty, let url = URL(string: "https://www.facebook.com/\(d.fbId)") {
+                        Link(destination: url) { Label("Xem trên Facebook", systemImage: "arrow.up.right.square") }
+                            .fixedSize()
+                    }
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(d.body, forType: .string)
+                        copied = true
+                    } label: { Label(copied ? "Đã chép" : "Sao chép", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                        .fixedSize()
+                    if !d.images.isEmpty {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting(d.images.map { URL(fileURLWithPath: $0) })
+                        } label: { Label("Mở ảnh (\(d.images.count))", systemImage: "photo.on.rectangle") }
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    if editable {
+                        Button("Bỏ bài", role: .destructive) { runner.postAction(d.id, "reject", label: "Bỏ") }
+                            .fixedSize()
+                            .disabled(runner.busyTask != nil)
+                    }
+                }
+
+                if let busy = runner.busyTask {
+                    HStack(spacing: Theme.Space.sm) {
+                        ProgressView().controlSize(.small)
+                        Text("\(busy)…").foregroundStyle(.secondary)
+                    }
+                }
+
+                // Xem trước như trên bảng tin
+                Card(padding: 0) {
+                    HStack(spacing: Theme.Space.md) {
+                        Text(String((store.s.fbPageName.isEmpty ? store.s.pageName : store.s.fbPageName).prefix(1)).uppercased())
+                            .font(.callout.weight(.bold)).foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Theme.brandFill, in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.s.fbPageName.isEmpty ? store.s.pageName : store.s.fbPageName).font(.body.weight(.semibold))
+                            Text(d.publishedAt.isEmpty ? "Chưa đăng" : "Đăng lúc \(d.publishedAt)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding([.horizontal, .top], Theme.Space.lg)
+
+                    Text(d.body)
+                        .textSelection(.enabled)
+                        .lineSpacing(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.Space.lg)
+
+                    if images.count > 1 {
+                        PhotoGrid(images: images)
+                    } else if let img = images.first {
+                        Image(nsImage: img).resizable().scaledToFit()
+                    }
+                }
+                .frame(maxWidth: 620)
+
+                if !d.sources.isEmpty {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("Nguồn").font(.headline)
+                        ForEach(d.sources, id: \.self) { src in
+                            if let u = URL(string: src) {
+                                Link(src, destination: u).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(Theme.Space.xxl)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: d.id) {
+            copied = false
+            images = d.images.compactMap { NSImage(contentsOfFile: $0) }
+        }
+        .confirmationDialog("Đăng bài #\(d.id) lên \(store.s.fbPageName.isEmpty ? "Facebook Page" : store.s.fbPageName)?", isPresented: $confirmPublish) {
+            Button("Đăng ngay") { runner.postAction(d.id, "publish", label: "Đăng") }
+            Button("Huỷ", role: .cancel) {}
+        } message: {
+            Text("Bài sẽ hiện công khai trên page.")
+        }
     }
 }
 

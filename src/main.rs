@@ -56,6 +56,13 @@ enum Cmd {
     FbPageInfo,
     /// Xem lịch đăng hôm nay (tạo lịch ngẫu nhiên nếu chưa có)
     Plan,
+    /// Thao tác với 1 bài: send (gửi duyệt Telegram) | publish (đăng ngay) | reject (bỏ)
+    Post {
+        #[arg(long)]
+        id: i64,
+        #[arg(long)]
+        action: String,
+    },
     /// Thử từng nhà cung cấp AI (miễn phí trước, Claude sau)
     LlmTest,
     /// Thử lấy ảnh thật (có watermark) từ 1 link, không tốn AI
@@ -151,6 +158,30 @@ async fn main() -> Result<()> {
                     }
                     if app.cfg.models.use_claude && !app.cfg.secrets.anthropic_api_key.is_empty() {
                         println!("Claude       (dự phòng khi các nhà trên hết lượt)");
+                    }
+                    Ok(())
+                }
+                Cmd::Post { id, action } => {
+                    let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
+                    match action.as_str() {
+                        "send" => {
+                            pipeline::send_for_approval(&app, id, None).await?;
+                            println!("Đã gửi bài #{id} qua Telegram để duyệt");
+                        }
+                        "publish" => {
+                            pipeline::publish(&app, id).await?;
+                            println!("Đã đăng bài #{id}");
+                        }
+                        "reject" => {
+                            if !(app.db.transition(id, "pending", "rejected")? || app.db.transition(id, "draft", "rejected")?) {
+                                anyhow::bail!("Bài #{id} đang ở trạng thái '{}', không bỏ được", p.status);
+                            }
+                            if let Some(m) = p.tg_msg_id {
+                                app.tg.remove_buttons(m).await;
+                            }
+                            println!("Đã bỏ bài #{id}");
+                        }
+                        other => anyhow::bail!("Thao tác không hợp lệ: {other}"),
                     }
                     Ok(())
                 }

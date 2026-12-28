@@ -436,7 +436,7 @@ pub async fn deliver(app: &App, id: i64) -> Result<()> {
     send_for_approval(app, id, None).await
 }
 
-async fn send_for_approval(app: &App, id: i64, note: Option<&str>) -> Result<()> {
+pub async fn send_for_approval(app: &App, id: i64, note: Option<&str>) -> Result<()> {
     let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
     let caption = format!(
         "📝 Bài #{} · Điểm {}/100{}\n📰 {}",
