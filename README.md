@@ -1,0 +1,83 @@
+# pagepilot
+
+Ứng dụng vận hành Facebook Page tự động bằng Claude. Viết bằng Rust, là 1 file chạy duy nhất (~9 MB, dùng vài MB RAM khi rảnh).
+
+```
+Gom tin (RSS · Hacker News · GitHub repo mới)
+  → Claude chọn đề + góc khai thác
+  → Claude đọc bài gốc (web_fetch)
+  → Claude viết nháp  ⇄  Claude chấm /100 (dưới min_score thì viết lại, tối đa max_rounds vòng)
+  → Dựng ảnh 1080×1350
+  → Telegram: ✅ Đăng / 🔁 Viết lại / ❌ Bỏ  (hoặc reply để yêu cầu sửa)
+  → Đăng lên Facebook Page
+```
+
+## App macOS
+
+```
+macos/build-app.sh --install     # build lõi Rust + giao diện SwiftUI → /Applications/PagePilot.app
+```
+- Có 3 tab: **Bảng điều khiển** (bắt đầu/dừng, kiểm tra kết nối, tạo bài, xem log), **Bài thử** (xem bài và ảnh mà không đăng), **Cài đặt** (điền key và token, lấy chat_id hoặc Page token bằng một nút).
+- Có biểu tượng ✈️ trên thanh menu: đóng cửa sổ thì app vẫn chạy ngầm.
+- Cài đặt và dữ liệu nằm ở `~/Library/Application Support/PagePilot/`.
+- Cần macOS 14 trở lên và Apple Silicon.
+
+Phần dưới đây dành cho bản dòng lệnh, chạy trên mini PC Linux hoặc khi không dùng app.
+
+## Cài đặt (làm 1 lần, khoảng 20 phút)
+
+### 1. Claude API key
+Vào https://console.anthropic.com → API Keys → tạo key → dán vào `anthropic_api_key`.
+
+### 2. Bot Telegram
+1. Trên Telegram, nhắn **@BotFather** → `/newbot` → đặt tên → nhận token → dán vào `telegram_bot_token`.
+2. Chạy `./pagepilot tg-chat-id`, nhắn `/start` cho bot của bạn → nhận `chat_id` → dán vào `[telegram] chat_id`.
+
+### 3. Facebook Page token (không hết hạn)
+1. Vào https://developers.facebook.com → **My Apps → Create App** → loại *Business*.
+2. Ghi lại **App ID** và **App Secret** (Settings → Basic).
+3. Mở **Graph API Explorer** → chọn app vừa tạo → *User Token* → thêm quyền
+   `pages_show_list`, `pages_manage_posts`, `pages_read_engagement` → **Generate Access Token**.
+4. Chạy:
+   ```
+   ./pagepilot fb-token --app-id <APP_ID> --app-secret <APP_SECRET> --user-token <TOKEN_VỪA_TẠO>
+   ```
+   → in ra `page_id` và `token` của Page → dán vào config.
+
+> Đăng lên Page của chính bạn bằng app ở chế độ Development thì **không cần** Meta duyệt app (App Review).
+
+### 4. Kiểm tra
+```
+./pagepilot check            # thử kết nối Claude, Telegram, Facebook, nguồn tin
+./pagepilot preview-image    # xem mẫu ảnh tại data/preview.png (miễn phí)
+./pagepilot once             # tạo thử 1 bài → gửi Telegram để duyệt
+```
+
+### 5. Chạy 24/7
+```
+./pagepilot run
+```
+Muốn tự chạy khi bật máy: xem `deploy/com.pagepilot.plist` (macOS) hoặc `deploy/pagepilot.service` (Linux mini PC).
+
+## Lệnh trong Telegram
+| Lệnh | Tác dụng |
+|---|---|
+| `/now` | Tạo bài ngay |
+| `/status` | Số bài đã đăng, đang chờ duyệt, lượt tới |
+| `/auto_on` | Tự đăng không chờ duyệt (chỉ bài ≥ `min_score`; bài điểm thấp vẫn gửi bạn duyệt) |
+| `/auto_off` | Quay lại duyệt tay |
+| Reply vào bài | Gõ yêu cầu sửa, ví dụ "ngắn lại, bỏ emoji" → Claude viết lại theo đó |
+
+## Tuỳ chỉnh
+Mọi thứ nằm trong `config.toml`: tên page, chủ đề, giọng văn, giờ đăng, nguồn RSS, màu ảnh, model cho từng bước.
+Muốn bài viết đúng giọng hơn: dán 2–3 bài mẫu vào `style_examples.md` rồi bật `examples_file`.
+
+## Build lại từ mã nguồn
+```
+cargo build --release      # ra file target/release/pagepilot
+```
+Build cho mini PC Linux: cài Rust trên máy đó rồi chạy cùng lệnh.
+
+## Dữ liệu
+- `data/pagepilot.db`: lịch sử tin đã xem, bài viết, điểm, trạng thái (SQLite)
+- `data/images/`: ảnh đã tạo

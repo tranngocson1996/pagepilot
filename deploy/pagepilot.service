@@ -1,0 +1,17 @@
+# Linux (mini PC): sửa __DIR__ và __USER__, rồi:
+# sudo cp deploy/pagepilot.service /etc/systemd/system/ && sudo systemctl enable --now pagepilot
+# Xem log: journalctl -u pagepilot -f
+[Unit]
+Description=pagepilot - tu dong van hanh Facebook Page
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/pagepilot --config __DIR__/config.toml run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,163 @@
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use std::sync::Mutex;
+
+pub struct Db(Mutex<Connection>);
+
+#[derive(Debug, Clone)]
+pub struct Post {
+    pub id: i64,
+    pub source_url: String,
+    pub source_title: String,
+    pub angle: String,
+    pub notes: String,
+    pub body: String,
+    pub image_path: String,
+    pub score: i64,
+    pub status: String,
+    pub tg_msg_id: Option<i64>,
+}
+
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        let c = Connection::open(path)?;
+        c.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS seen(url TEXT PRIMARY KEY, title TEXT, at TEXT);
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE IF NOT EXISTS posts(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT, source_url TEXT, source_title TEXT, angle TEXT, notes TEXT,
+                body TEXT, image_path TEXT, score INTEGER, rounds INTEGER,
+                status TEXT, fb_id TEXT, tg_msg_id INTEGER, published_at TEXT);",
+        )?;
+        Ok(Self(Mutex::new(c)))
+    }
+
+    pub fn is_seen(&self, url: &str) -> bool {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT 1 FROM seen WHERE url=?1", [url], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub fn mark_seen(&self, url: &str, title: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("INSERT OR IGNORE INTO seen(url,title,at) VALUES(?1,?2,?3)", params![url, title, now()])?;
+        Ok(())
+    }
+
+    pub fn recent_titles(&self, n: i64) -> Vec<String> {
+        let c = self.0.lock().unwrap();
+        let mut st = match c.prepare("SELECT source_title FROM posts ORDER BY id DESC LIMIT ?1") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        st.query_map([n], |r| r.get::<_, String>(0))
+            .map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2", [key, value])?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_post(&self, source_url: &str, source_title: &str, angle: &str, notes: &str, body: &str, image: &str, score: i64, rounds: u32) -> Result<i64> {
+        let c = self.0.lock().unwrap();
+        c.execute(
+            "INSERT INTO posts(created_at,source_url,source_title,angle,notes,body,image_path,score,rounds,status)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'draft')",
+            params![now(), source_url, source_title, angle, notes, body, image, score, rounds],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn update_draft(&self, id: i64, body: &str, image: &str, score: i64, rounds: u32) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute(
+            "UPDATE posts SET body=?2, image_path=?3, score=?4, rounds=?5, status='draft' WHERE id=?1",
+            params![id, body, image, score, rounds],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_status(&self, id: i64, status: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("UPDATE posts SET status=?2 WHERE id=?1", params![id, status])?;
+        Ok(())
+    }
+
+    /// Chuyển trạng thái chỉ khi đang ở `from` — chặn bấm duyệt 2 lần
+    pub fn transition(&self, id: i64, from: &str, to: &str) -> Result<bool> {
+        let c = self.0.lock().unwrap();
+        let n = c.execute("UPDATE posts SET status=?3 WHERE id=?1 AND status=?2", params![id, from, to])?;
+        Ok(n == 1)
+    }
+
+    pub fn set_published(&self, id: i64, fb_id: &str) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute(
+            "UPDATE posts SET status='published', fb_id=?2, published_at=?3 WHERE id=?1",
+            params![id, fb_id, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_tg_msg(&self, id: i64, msg: i64) -> Result<()> {
+        let c = self.0.lock().unwrap();
+        c.execute("UPDATE posts SET tg_msg_id=?2 WHERE id=?1", params![id, msg])?;
+        Ok(())
+    }
+
+    fn row(r: &rusqlite::Row) -> rusqlite::Result<Post> {
+        Ok(Post {
+            id: r.get(0)?,
+            source_url: r.get(1)?,
+            source_title: r.get(2)?,
+            angle: r.get(3)?,
+            notes: r.get(4)?,
+            body: r.get(5)?,
+            image_path: r.get(6)?,
+            score: r.get(7)?,
+            status: r.get(8)?,
+            tg_msg_id: r.get(9)?,
+        })
+    }
+
+    const COLS: &'static str = "id,source_url,source_title,angle,notes,body,image_path,score,status,tg_msg_id";
+
+    pub fn get_post(&self, id: i64) -> Result<Option<Post>> {
+        let c = self.0.lock().unwrap();
+        Ok(c.query_row(&format!("SELECT {} FROM posts WHERE id=?1", Self::COLS), [id], Self::row).optional()?)
+    }
+
+    pub fn post_by_tg_msg(&self, msg: i64) -> Result<Option<Post>> {
+        let c = self.0.lock().unwrap();
+        Ok(c.query_row(&format!("SELECT {} FROM posts WHERE tg_msg_id=?1", Self::COLS), [msg], Self::row).optional()?)
+    }
+
+    pub fn stats(&self) -> (i64, i64, i64) {
+        let c = self.0.lock().unwrap();
+        let q = |s: &str| c.query_row(s, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        (
+            q("SELECT COUNT(*) FROM posts WHERE status='published'"),
+            q("SELECT COUNT(*) FROM posts WHERE status='pending'"),
+            q("SELECT COUNT(*) FROM posts WHERE status='published' AND published_at >= date('now','localtime')"),
+        )
+    }
+}

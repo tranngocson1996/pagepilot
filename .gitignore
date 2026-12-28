@@ -1,0 +1,6 @@
+target/
+config.toml
+data/
+dist/
+/pagepilot
+.DS_Store

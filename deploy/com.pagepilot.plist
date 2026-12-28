@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS: tự chạy khi đăng nhập, tự khởi động lại nếu lỗi.
+     Sửa __DIR__ thành thư mục chứa pagepilot + config.toml, rồi:
+     cp deploy/com.pagepilot.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.pagepilot.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.pagepilot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__DIR__/pagepilot</string>
+    <string>--config</string><string>__DIR__/config.toml</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key><string>__DIR__</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__DIR__/data/pagepilot.log</string>
+  <key>StandardErrorPath</key><string>__DIR__/data/pagepilot.log</string>
+</dict>
+</plist>
