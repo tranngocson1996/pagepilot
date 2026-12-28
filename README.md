@@ -63,6 +63,14 @@ Vào https://console.anthropic.com → API Keys → tạo key → dán vào `ant
 ```
 Muốn tự chạy khi bật máy: xem `deploy/com.pagepilot.plist` (macOS) hoặc `deploy/pagepilot.service` (Linux mini PC).
 
+## Tính năng nội dung
+
+- **Lịch ngẫu nhiên:** mỗi ngày app tự bốc N giờ đăng mới trong khung giờ bạn chọn, lẻ phút, cách nhau tối thiểu X phút, để tránh lịch máy móc. Xem lịch hôm nay: `./pagepilot plan` hoặc `/status` trong Telegram.
+- **Văn phong chống "mùi AI":** `src/prompts/van-phong.md`, tổng hợp từ [blader/humanizer](https://github.com/blader/humanizer) (MIT, dựa trên "Signs of AI writing" của Wikipedia) và các dấu hiệu AI riêng của tiếng Việt. Người viết, biên tập viên và giám khảo đều dùng hướng dẫn này. Giám khảo trừ điểm từng dấu hiệu AI.
+- **Bài mẫu:** dán 3–5 bài muốn học giọng. Claude chỉ học văn phong, không chép nội dung.
+- **Ảnh:** 3 mẫu (Tối / Sáng / Nổi bật), watermark chữ (4 vị trí, chỉnh độ đậm), logo PNG.
+- **Facebook:** app hiện tên, ảnh đại diện, số người theo dõi của page, cho chọn page nếu bạn quản lý nhiều page, và báo rõ token đang thiếu quyền nào.
+
 ## Lệnh trong Telegram
 | Lệnh | Tác dụng |
 |---|---|

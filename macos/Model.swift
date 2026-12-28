@@ -48,6 +48,32 @@ struct AppSettings: Codable, Equatable {
     var bgTo = "#1e3a8a"
     var accent = "#facc15"
     var autoStartDaemon = false
+    // Lịch
+    var scheduleMode = "random"      // random | fixed
+    var postsPerDay = 3
+    var windowStart = "07:00"
+    var windowEnd = "22:00"
+    var minGap = 90
+    // Văn phong
+    var humanizePass = true
+    var styleExamples = ""
+    // Ảnh
+    var imgTemplate = "dark"         // dark | light | bold
+    var watermarkText = ""
+    var watermarkPosition = "bottom-right"
+    var watermarkOpacity = 0.55
+    var logoPath = ""
+    // Facebook: danh sách page lấy được + thông tin page đang dùng
+    var fbPages: [FBPage] = []
+    var fbPageName = ""
+    var fbPageFollowers: Int?
+    var fbPagePicture = ""
+}
+
+struct FBPage: Codable, Equatable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var token: String
 }
 
 // Đọc mềm: thiếu trường nào thì dùng mặc định (để nâng cấp app không mất cài đặt)
@@ -83,6 +109,22 @@ extension AppSettings {
         bgTo = v(.bgTo, bgTo)
         accent = v(.accent, accent)
         autoStartDaemon = v(.autoStartDaemon, autoStartDaemon)
+        scheduleMode = v(.scheduleMode, scheduleMode)
+        postsPerDay = v(.postsPerDay, postsPerDay)
+        windowStart = v(.windowStart, windowStart)
+        windowEnd = v(.windowEnd, windowEnd)
+        minGap = v(.minGap, minGap)
+        humanizePass = v(.humanizePass, humanizePass)
+        styleExamples = v(.styleExamples, styleExamples)
+        imgTemplate = v(.imgTemplate, imgTemplate)
+        watermarkText = v(.watermarkText, watermarkText)
+        watermarkPosition = v(.watermarkPosition, watermarkPosition)
+        watermarkOpacity = v(.watermarkOpacity, watermarkOpacity)
+        logoPath = v(.logoPath, logoPath)
+        fbPages = v(.fbPages, fbPages)
+        fbPageName = v(.fbPageName, fbPageName)
+        fbPageFollowers = (try? c.decodeIfPresent(Int.self, forKey: .fbPageFollowers)) ?? nil
+        fbPagePicture = v(.fbPagePicture, fbPagePicture)
     }
 }
 
@@ -110,6 +152,11 @@ extension AppSettings {
         voice = \(q(voice))
         post_length = \(q(postLength))
         post_times = \(arr(times))
+        schedule_mode = \(q(scheduleMode))
+        posts_per_day = \(postsPerDay)
+        window_start = \(q(windowStart))
+        window_end = \(q(windowEnd))
+        min_gap_minutes = \(minGap)\(styleExamples.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\nexamples_file = \"style_examples.md\"")
         auto_publish = \(autoPublish)
         min_score = \(minScore)
         max_rounds = \(maxRounds)
@@ -119,6 +166,7 @@ extension AppSettings {
         writer = \(q(writerModel))
         judge = \(q(judgeModel))
         research_with_web_fetch = \(webFetch)
+        humanize_pass = \(humanizePass)
 
         [sources]
         rss = \(arr(feeds))
@@ -127,6 +175,11 @@ extension AppSettings {
         github_days = \(ghDays)
 
         [image]
+        template = \(q(imgTemplate))
+        watermark_text = \(q(watermarkText))
+        watermark_position = \(q(watermarkPosition))
+        watermark_opacity = \(String(format: "%.2f", watermarkOpacity))
+        logo_path = \(q(logoPath))
         font_family = "Arial, Helvetica, DejaVu Sans, Noto Sans, sans-serif"
         bg_from = \(q(bgFrom))
         bg_to = \(q(bgTo))
@@ -174,6 +227,12 @@ final class SettingsStore: ObservableObject {
     }
 
     func writeConfig() {
+        let ex = supportDir.appendingPathComponent("style_examples.md")
+        if s.styleExamples.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try? FileManager.default.removeItem(at: ex)
+        } else {
+            try? s.styleExamples.write(to: ex, atomically: true, encoding: .utf8)
+        }
         try? s.toml().write(to: configURL, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
     }
@@ -194,6 +253,10 @@ final class Runner: ObservableObject {
     @Published var lastPostScore: Int?
     @Published var stats = Stats()
     @Published var posts: [PostRow] = []
+    @Published var todayPlan: [PlanSlot] = []
+    @Published var sampleImage: NSImage?
+    /// Lỗi kết nối Facebook (thiếu quyền, token sai…) — nil là ổn
+    @Published var fbIssue: String?
 
     private var daemon: Process?
     private var task: Process?
@@ -206,6 +269,8 @@ final class Runner: ObservableObject {
         let (st, rows) = DB.load()
         if st != stats { stats = st }
         if rows != posts { posts = rows }
+        let plan = DB.todayPlan()
+        if plan != todayPlan { todayPlan = plan }
     }
 
     func note(_ s: String) {
@@ -231,14 +296,14 @@ final class Runner: ObservableObject {
         return (p, pipe)
     }
 
-    private func stream(_ pipe: Pipe, into box: TextBox?) {
+    private func stream(_ pipe: Pipe, into box: TextBox?, quiet: Bool = false) {
         pipe.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData
             if d.isEmpty { h.readabilityHandler = nil; return }
             let s = String(decoding: d, as: UTF8.self)
             Task { @MainActor in
                 box?.text += s
-                Runner.shared.append(s)
+                if !quiet { Runner.shared.append(s) }
             }
         }
     }
@@ -274,18 +339,19 @@ final class Runner: ObservableObject {
     }
 
     // Chạy 1 tác vụ ngắn (check, dry-run, …)
-    func runTask(_ label: String, _ args: [String], completion: ((String) -> Void)? = nil) {
+    /// `quiet`: không đưa output vào nhật ký (dùng cho lệnh in token)
+    func runTask(_ label: String, _ args: [String], quiet: Bool = false, completion: ((String) -> Void)? = nil) {
         guard task == nil else { note("Đang chạy \"\(busyTask ?? "")\", chờ xong đã."); return }
         SettingsStore.shared.save()
         let (p, pipe) = makeProcess(args)
         let box = TextBox()
-        stream(pipe, into: box)
+        stream(pipe, into: box, quiet: quiet)
         p.terminationHandler = { _ in
             pipe.fileHandleForReading.readabilityHandler = nil
             let rest = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             Task { @MainActor in
                 box.text += rest
-                Runner.shared.append(rest)
+                if !quiet { Runner.shared.append(rest) }
                 Runner.shared.note("Xong: \(label)")
                 Runner.shared.refresh()
                 Runner.shared.task = nil
@@ -304,6 +370,69 @@ final class Runner: ObservableObject {
     }
 
     func cancelTask() { task?.terminate() }
+
+    /// Lấy phần JSON sau dấu "JSON:" trong output của lõi
+    static func jsonPayload(_ out: String) -> Data? {
+        guard let line = out.split(separator: "\n").first(where: { $0.hasPrefix("JSON:") }) else { return nil }
+        return line.dropFirst(5).data(using: .utf8)
+    }
+
+    /// Dòng lỗi cuối (không chứa token) để báo cho người dùng
+    static func lastError(_ out: String) -> String {
+        out.split(separator: "\n").last(where: { $0.contains("Error") || $0.contains("lỗi") || $0.contains("Không") })
+            .map(String.init) ?? "không rõ lỗi"
+    }
+
+    /// Đổi user token → danh sách page (token không hết hạn)
+    func fetchPages(appId: String, appSecret: String, userToken: String) {
+        runTask("Lấy danh sách page", ["fb-token", "--json", "--app-id", appId, "--app-secret", appSecret, "--user-token", userToken], quiet: true) { out in
+            guard let d = Runner.jsonPayload(out), let pages = try? JSONDecoder().decode([FBPage].self, from: d), !pages.isEmpty else {
+                Runner.shared.note("Lỗi lấy page: \(Runner.lastError(out))")
+                return
+            }
+            let store = SettingsStore.shared
+            store.s.fbPages = pages
+            let keep = pages.first(where: { $0.id == store.s.fbPageId }) ?? pages[0]
+            Runner.shared.note("Tìm thấy \(pages.count) page. Đang dùng: \(keep.name)")
+            Runner.shared.selectPage(keep)
+        }
+    }
+
+    func selectPage(_ p: FBPage) {
+        let store = SettingsStore.shared
+        store.s.fbPageId = p.id
+        store.s.fbToken = p.token
+        store.s.fbPageName = p.name
+        store.s.fbPageFollowers = nil
+        store.s.fbPagePicture = ""
+        store.save()
+        fetchPageInfo()
+    }
+
+    /// Đọc tên, ảnh đại diện, người theo dõi của page đang cấu hình
+    func fetchPageInfo() {
+        guard SettingsStore.shared.s.hasFacebook else { return }
+        runTask("Đọc thông tin page", ["fb-page-info"], quiet: true) { out in
+            struct Info: Decodable { let name: String?; let followers: Int?; let picture: String?; let error: String? }
+            guard let d = Runner.jsonPayload(out), let info = try? JSONDecoder().decode(Info.self, from: d) else {
+                Runner.shared.fbIssue = "Không đọc được page: \(Runner.lastError(out))"
+                Runner.shared.note(Runner.shared.fbIssue ?? "")
+                return
+            }
+            if let err = info.error {
+                Runner.shared.fbIssue = err
+                Runner.shared.note("Facebook: \(err)")
+                return
+            }
+            Runner.shared.fbIssue = nil
+            let store = SettingsStore.shared
+            store.s.fbPageName = info.name ?? store.s.fbPageName
+            store.s.fbPageFollowers = info.followers
+            store.s.fbPagePicture = info.picture ?? ""
+            store.save()
+            Runner.shared.note("Page: \(info.name ?? "?")")
+        }
+    }
 
     func dryRun() {
         runTask("Tạo bài thử", ["dry-run"]) { out in
@@ -324,7 +453,9 @@ final class Runner: ObservableObject {
 
     func previewImage() {
         runTask("Ảnh mẫu", ["preview-image"]) { _ in
-            Runner.shared.lastPostImage = NSImage(contentsOf: supportDir.appendingPathComponent("data/preview.png"))
+            let img = NSImage(contentsOf: supportDir.appendingPathComponent("data/preview.png"))
+            Runner.shared.sampleImage = img
+            Runner.shared.lastPostImage = img
         }
     }
 }
@@ -336,6 +467,12 @@ struct Stats: Equatable {
     var published = 0
     var today = 0
     var pending = 0
+}
+
+struct PlanSlot: Identifiable, Equatable {
+    var id: String { time }
+    let time: String
+    let done: Bool
 }
 
 struct PostRow: Identifiable, Equatable {
@@ -381,6 +518,32 @@ enum DB {
             }
         }
         return (stats, rows)
+    }
+
+    static func setting(_ key: String) -> String? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_close(db) }
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        guard sqlite3_prepare_v2(db, "SELECT value FROM settings WHERE key=?1", -1, &st, nil) == SQLITE_OK else { return nil }
+        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(st) == SQLITE_ROW, let c = sqlite3_column_text(st, 0) else { return nil }
+        return String(cString: c)
+    }
+
+    /// Lịch hôm nay do lõi bốc (lưu ở settings `plan:YYYY-MM-DD` dạng "chữ-ký|HH:MM,HH:MM")
+    static func todayPlan() -> [PlanSlot] {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        let day = f.string(from: Date())
+        guard let v = setting("plan:\(day)"), let bar = v.firstIndex(of: "|") else { return [] }
+        let times = v[v.index(after: bar)...].split(separator: ",").map(String.init)
+        let fired = Set((setting("fired:\(day)") ?? "").split(separator: ",").map(String.init))
+        return times.map { PlanSlot(time: $0, done: fired.contains($0)) }
     }
 }
 

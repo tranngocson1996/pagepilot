@@ -4,11 +4,11 @@ mod db;
 mod facebook;
 mod image;
 mod pipeline;
+mod schedule;
 mod sources;
 mod telegram;
 
 use anyhow::{Context, Result};
-use chrono::{Local, NaiveTime, TimeZone};
 use clap::{Parser, Subcommand};
 use pipeline::App;
 use serde_json::Value;
@@ -46,7 +46,14 @@ enum Cmd {
         app_secret: String,
         #[arg(long)]
         user_token: String,
+        /// In danh sách page dạng JSON (cho app macOS)
+        #[arg(long)]
+        json: bool,
     },
+    /// In tên, ảnh đại diện, số người theo dõi của page đang cấu hình (JSON)
+    FbPageInfo,
+    /// Xem lịch đăng hôm nay (tạo lịch ngẫu nhiên nếu chưa có)
+    Plan,
     /// Thử dựng ảnh không tốn API: data/preview.png
     PreviewImage {
         #[arg(long, default_value = "Repo mới giúp bạn tự động hoá Excel bằng AI")]
@@ -72,8 +79,24 @@ async fn main() -> Result<()> {
         .build()?;
 
     match cli.cmd.unwrap_or(Cmd::Run) {
-        Cmd::FbToken { app_id, app_secret, user_token } => {
-            return facebook::exchange_tokens(&http, &cfg.facebook.graph_version, &app_id, &app_secret, &user_token).await;
+        Cmd::FbToken { app_id, app_secret, user_token, json } => {
+            return facebook::exchange_tokens(&http, &cfg.facebook.graph_version, &app_id, &app_secret, &user_token, json).await;
+        }
+        Cmd::FbPageInfo => {
+            let fb = facebook::Fb::new(http.clone(), &cfg.facebook.graph_version, &cfg.facebook.page_id, &cfg.secrets.facebook_page_token);
+            match fb.page_info().await {
+                Ok(info) => println!("JSON:{info}"),
+                Err(e) => {
+                    let missing = fb.missing_scopes().await;
+                    let msg = if missing.is_empty() {
+                        format!("{e:#}")
+                    } else {
+                        format!("Token thiếu quyền: {}. Tạo lại user token có đủ quyền rồi bấm \"Lấy danh sách page\".", missing.join(", "))
+                    };
+                    println!("JSON:{}", serde_json::json!({"error": msg, "missing": missing}));
+                }
+            }
+            return Ok(());
         }
         Cmd::TgChatId => return tg_chat_id(&cfg).await,
         Cmd::PreviewImage { title, subtitle } => {
@@ -98,6 +121,11 @@ async fn main() -> Result<()> {
             });
             match cmd {
                 Cmd::Check => check(&app).await,
+                Cmd::Plan => {
+                    println!("Lịch hôm nay: {}", schedule::today_summary(&app.db, &app.cfg.page));
+                    println!("Lượt tới:     {}", schedule::next_slot(&app.db, &app.cfg.page).unwrap_or("-".into()));
+                    Ok(())
+                }
                 Cmd::Once => pipeline::run_once(&app).await,
                 Cmd::DryRun => {
                     let id = pipeline::generate(&app).await?;
@@ -138,6 +166,10 @@ async fn check(app: &App) -> Result<()> {
         Ok(n) => println!("✅ Page: {n}"),
         Err(e) => println!("❌ {e:#}"),
     }
+    let missing = app.fb.missing_scopes().await;
+    if !missing.is_empty() {
+        println!("   ⚠️  Token thiếu quyền: {} — chưa đăng bài được", missing.join(", "));
+    }
     let all = sources::collect(&app.http, &app.cfg.sources, &app.cfg.secrets.github_token).await;
     println!("Nguồn tin … {} tin", all.len());
     Ok(())
@@ -160,47 +192,38 @@ async fn tg_chat_id(cfg: &config::Config) -> Result<()> {
 // ---------------- chạy liên tục ----------------
 
 async fn run(app: Arc<App>) -> Result<()> {
+    let today = schedule::today_summary(&app.db, &app.cfg.page);
     tracing::info!(
-        "pagepilot chạy — lịch {:?}, chế độ {}",
-        app.cfg.page.post_times,
+        "pagepilot chạy — lịch hôm nay: {} — chế độ {}",
+        if today.is_empty() { "-".into() } else { today.clone() },
         if app.auto_mode() { "TỰ ĐỘNG" } else { "DUYỆT QUA TELEGRAM" }
     );
-    let _ = app.tg.send_text(&format!("🚀 pagepilot đã chạy. Lịch: {}. Gõ /help để xem lệnh.", app.cfg.page.post_times.join(", "))).await;
+    let _ = app
+        .tg
+        .send_text(&format!("🚀 pagepilot đã chạy.\nLịch hôm nay: {}\nGõ /help để xem lệnh.", if today.is_empty() { "hết lượt" } else { &today }))
+        .await;
     tokio::spawn(scheduler(app.clone()));
     bot_loop(app).await
 }
 
-fn next_slot(times: &[String]) -> Option<chrono::DateTime<Local>> {
-    let now = Local::now();
-    let today = now.date_naive();
-    let mut best: Option<chrono::DateTime<Local>> = None;
-    for t in times {
-        let Ok(nt) = NaiveTime::parse_from_str(t.trim(), "%H:%M") else {
-            tracing::warn!("Giờ sai định dạng HH:MM: {t}");
-            continue;
-        };
-        for day in [today, today.succ_opt().unwrap()] {
-            if let Some(dt) = Local.from_local_datetime(&day.and_time(nt)).earliest() {
-                if dt > now && best.map_or(true, |b| dt < b) {
-                    best = Some(dt);
+/// Kiểm tra lịch mỗi 30 giây theo giờ thực (máy ngủ dậy vẫn đúng, không lệch như sleep dài)
+async fn scheduler(app: Arc<App>) {
+    if let Some(n) = schedule::next_slot(&app.db, &app.cfg.page) {
+        tracing::info!("Lượt tiếp theo: {n}");
+    }
+    loop {
+        match schedule::check_due(&app.db, &app.cfg.page) {
+            Some(schedule::Due::Run(t)) => {
+                tracing::info!("Đến lượt {t}");
+                spawn_job(app.clone());
+                if let Some(n) = schedule::next_slot(&app.db, &app.cfg.page) {
+                    tracing::info!("Lượt tiếp theo: {n}");
                 }
             }
+            Some(schedule::Due::Skip(t)) => tracing::warn!("Bỏ lượt {t} vì trễ quá 2 tiếng (máy ngủ hoặc tắt)"),
+            None => {}
         }
-    }
-    best
-}
-
-async fn scheduler(app: Arc<App>) {
-    loop {
-        let Some(next) = next_slot(&app.cfg.page.post_times) else {
-            tracing::warn!("Không có giờ đăng hợp lệ trong post_times — lịch tắt");
-            return;
-        };
-        tracing::info!("Lượt tiếp theo: {}", next.format("%d/%m %H:%M"));
-        let wait = (next - Local::now()).to_std().unwrap_or(Duration::from_secs(1));
-        tokio::time::sleep(wait).await;
-        spawn_job(app.clone());
-        tokio::time::sleep(Duration::from_secs(61)).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }
 
@@ -291,10 +314,11 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
         }
         "/status" => {
             let (published, pending, today) = app.db.stats();
-            let next = next_slot(&app.cfg.page.post_times).map(|d| d.format("%d/%m %H:%M").to_string()).unwrap_or("-".into());
+            let next = schedule::next_slot(&app.db, &app.cfg.page).unwrap_or("-".into());
+            let today_plan = schedule::today_summary(&app.db, &app.cfg.page);
             app.tg
                 .send_text(&format!(
-                    "📊 Đã đăng: {published} (hôm nay {today})\n⏳ Chờ duyệt: {pending}\n🕒 Lượt tới: {next}\n⚙️ Chế độ: {}",
+                    "📊 Đã đăng: {published} (hôm nay {today})\n⏳ Chờ duyệt: {pending}\n🗓 Lịch hôm nay: {today_plan}\n🕒 Lượt tới: {next}\n⚙️ Chế độ: {}",
                     if app.auto_mode() { "tự động" } else { "duyệt tay" }
                 ))
                 .await?;

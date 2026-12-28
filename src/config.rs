@@ -32,6 +32,17 @@ pub struct Page {
     pub examples_file: Option<String>,
     #[serde(default = "d_times")]
     pub post_times: Vec<String>,
+    /// "random" = giờ ngẫu nhiên mỗi ngày trong khung giờ; "fixed" = đúng post_times
+    #[serde(default = "d_mode")]
+    pub schedule_mode: String,
+    #[serde(default = "d_per_day")]
+    pub posts_per_day: u32,
+    #[serde(default = "d_wstart")]
+    pub window_start: String,
+    #[serde(default = "d_wend")]
+    pub window_end: String,
+    #[serde(default = "d_gap")]
+    pub min_gap_minutes: u32,
     #[serde(default)]
     pub auto_publish: bool,
     #[serde(default = "d_min_score")]
@@ -41,11 +52,14 @@ pub struct Page {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
 pub struct Models {
     pub picker: String,
     pub writer: String,
     pub judge: String,
     pub research_with_web_fetch: bool,
+    /// Thêm 1 bước biên tập văn phong cho tự nhiên trước khi chấm
+    pub humanize_pass: bool,
 }
 
 impl Default for Models {
@@ -55,6 +69,7 @@ impl Default for Models {
             writer: "claude-opus-5-5".into(),
             judge: "claude-opus-5-5".into(),
             research_with_web_fetch: true,
+            humanize_pass: true,
         }
     }
 }
@@ -78,12 +93,22 @@ impl Default for Sources {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
 pub struct ImageCfg {
+    /// "dark" | "light" | "bold"
+    pub template: String,
     pub font_family: String,
     pub bg_from: String,
     pub bg_to: String,
     pub accent: String,
     pub text: String,
+    /// Chữ watermark, ví dụ "fb.com/tenpage" — để trống thì không in
+    pub watermark_text: String,
+    /// "bottom-right" | "bottom-left" | "top-right" | "diagonal"
+    pub watermark_position: String,
+    pub watermark_opacity: f32,
+    /// Đường dẫn logo PNG (tuỳ chọn), in cạnh tên page
+    pub logo_path: String,
 }
 
 impl Default for ImageCfg {
@@ -94,6 +119,11 @@ impl Default for ImageCfg {
             bg_to: "#1e3a8a".into(),
             accent: "#facc15".into(),
             text: "#ffffff".into(),
+            template: "dark".into(),
+            watermark_text: String::new(),
+            watermark_position: "bottom-right".into(),
+            watermark_opacity: 0.55,
+            logo_path: String::new(),
         }
     }
 }
@@ -125,6 +155,11 @@ pub struct Secrets {
 fn d_language() -> String { "Tiếng Việt".into() }
 fn d_length() -> String { "150-250 từ".into() }
 fn d_times() -> Vec<String> { vec!["07:30".into(), "12:00".into(), "20:30".into()] }
+fn d_mode() -> String { "random".into() }
+fn d_per_day() -> u32 { 3 }
+fn d_wstart() -> String { "07:00".into() }
+fn d_wend() -> String { "22:00".into() }
+fn d_gap() -> u32 { 90 }
 fn d_min_score() -> i64 { 80 }
 fn d_rounds() -> u32 { 3 }
 fn d_hn() -> usize { 30 }

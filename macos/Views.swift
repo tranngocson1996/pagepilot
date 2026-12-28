@@ -2,6 +2,7 @@
 import AppKit
 import Combine
 import ServiceManagement
+import UniformTypeIdentifiers
 import SwiftUI
 
 enum Screen: String, CaseIterable, Identifiable {
@@ -77,6 +78,102 @@ struct SidebarStatus: View {
     }
 }
 
+// MARK: - Tiện ích lịch
+
+func hmNow() -> String {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm"
+    f.locale = Locale(identifier: "en_US_POSIX")
+    return f.string(from: Date())
+}
+
+func nextPlanSlot(_ plan: [PlanSlot]) -> String? {
+    let now = hmNow()
+    return plan.first { !$0.done && $0.time > now }?.time
+}
+
+extension AppSettings {
+    var scheduleSummary: String {
+        scheduleMode == "fixed"
+            ? "giờ cố định \(postTimes)"
+            : "\(postsPerDay) bài/ngày, giờ ngẫu nhiên trong \(windowStart)–\(windowEnd)"
+    }
+}
+
+/// Các mốc giờ hôm nay: đã chạy (✓ xanh) / sắp tới (đỏ)
+struct PlanChips: View {
+    let plan: [PlanSlot]
+
+    var body: some View {
+        HStack(spacing: Theme.Space.xs) {
+            Text("Hôm nay").font(.caption).foregroundStyle(.secondary)
+            ForEach(plan) { s in
+                Label(s.time, systemImage: s.done ? "checkmark" : "clock")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(s.done ? Theme.success : Theme.brandText)
+                    .padding(.horizontal, Theme.Space.sm)
+                    .padding(.vertical, 2)
+                    .background((s.done ? Theme.success : Theme.brand).opacity(0.12), in: Capsule())
+                    .accessibilityLabel("\(s.time), \(s.done ? "đã chạy" : "sắp tới")")
+            }
+        }
+    }
+}
+
+/// Ảnh đại diện + tên + người theo dõi của page đang kết nối
+struct PageBadge: View {
+    @EnvironmentObject var store: SettingsStore
+    var compact = false
+
+    var body: some View {
+        if !store.s.fbPageName.isEmpty {
+            HStack(spacing: Theme.Space.sm) {
+                AsyncImage(url: URL(string: store.s.fbPagePicture)) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    Text(String(store.s.fbPageName.prefix(1)).uppercased())
+                        .font(.callout.weight(.bold)).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.brandFill)
+                }
+                .frame(width: 36, height: 36)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(store.s.fbPageName).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(store.s.fbPageFollowers.map { "\($0.formatted()) người theo dõi" } ?? "Facebook Page")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, compact ? 0 : Theme.Space.md)
+            .padding(.vertical, compact ? 0 : Theme.Space.sm)
+            .background(compact ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(compact ? Color.clear : Theme.border))
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// Chọn giờ HH:mm bằng DatePicker
+struct TimeField: View {
+    let label: String
+    @Binding var value: String
+
+    private static let fmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
+    var body: some View {
+        DatePicker(label, selection: Binding(
+            get: { Self.fmt.date(from: value) ?? Self.fmt.date(from: "07:00")! },
+            set: { value = Self.fmt.string(from: $0) }
+        ), displayedComponents: .hourAndMinute)
+    }
+}
+
 // MARK: - Tổng quan
 
 struct OverviewView: View {
@@ -84,13 +181,15 @@ struct OverviewView: View {
     @EnvironmentObject var store: SettingsStore
     var go: (Screen) -> Void
 
-    private var setupDone: Bool { store.s.hasClaude && store.s.hasTelegram && store.s.hasFacebook }
+    private var setupDone: Bool { store.s.hasClaude && store.s.hasTelegram && store.s.hasFacebook && runner.fbIssue == nil }
     private var canStart: Bool { store.s.hasClaude && store.s.hasTelegram }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                PageHeader(title: "Tổng quan", subtitle: store.s.pageName)
+                PageHeader(title: "Tổng quan", subtitle: store.s.fbPageName.isEmpty ? store.s.pageName : "Đang vận hành page \(store.s.fbPageName)") {
+                    PageBadge()
+                }
 
                 hero
 
@@ -132,6 +231,9 @@ struct OverviewView: View {
                         }
                     }
                     Text(heroDetail).foregroundStyle(.secondary)
+                    if !runner.todayPlan.isEmpty {
+                        PlanChips(plan: runner.todayPlan).padding(.top, Theme.Space.xs)
+                    }
                 }
                 Spacer()
                 if runner.running {
@@ -150,13 +252,12 @@ struct OverviewView: View {
     private var heroDetail: String {
         let mode = store.s.autoPublish ? "tự đăng bài đủ điểm" : "duyệt qua Telegram"
         guard runner.running else {
-            return canStart ? "Bấm Bắt đầu chạy để tự tạo bài theo lịch \(store.s.postTimes)." : "Hoàn tất thiết lập bên dưới để bắt đầu."
+            return canStart ? "Lịch: \(store.s.scheduleSummary). Bấm Bắt đầu chạy." : "Hoàn tất thiết lập bên dưới để bắt đầu."
         }
-        if let next = Schedule.next(store.s.postTimes) {
-            let day = Calendar.current.isDateInToday(next) ? "hôm nay" : "ngày mai"
-            return "Lượt tới \(next.formatted(date: .omitted, time: .shortened)) \(day) · \(mode)"
+        if let next = nextPlanSlot(runner.todayPlan) {
+            return "Lượt tới \(next) hôm nay · \(mode)"
         }
-        return mode
+        return runner.todayPlan.isEmpty ? "Đang bốc lịch… · \(mode)" : "Hết lượt hôm nay, mai bốc giờ mới · \(mode)"
     }
 
     // Danh sách thiết lập
@@ -169,7 +270,8 @@ struct OverviewView: View {
             Divider()
             SetupRow(done: store.s.hasTelegram, title: "Bot Telegram", detail: "Để nhận bài và bấm duyệt") { go(.settings) }
             Divider()
-            SetupRow(done: store.s.hasFacebook, title: "Facebook Page", detail: "Để đăng bài lên page") { go(.settings) }
+            SetupRow(done: store.s.hasFacebook && runner.fbIssue == nil, title: "Facebook Page",
+                     detail: runner.fbIssue ?? "Để đăng bài lên page") { go(.settings) }
         }
     }
 
@@ -497,6 +599,22 @@ struct SettingsView: View {
         }
     }
 
+    private func chooseLogo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowsMultipleSelection = false
+        panel.message = "Chọn logo (PNG nền trong suốt là đẹp nhất)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let dest = supportDir.appendingPathComponent("logo." + (url.pathExtension.lowercased() == "png" ? "png" : "jpg"))
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+            store.s.logoPath = dest.path
+        } catch {
+            runner.note("Lỗi: không chép được logo — \(error.localizedDescription)")
+        }
+    }
+
     private var form: some View {
         Form {
             if runner.running {
@@ -538,27 +656,42 @@ struct SettingsView: View {
             }
 
             Section {
-                TextField("Page ID", text: $store.s.fbPageId, prompt: Text("Dãy số ID của page"))
-                SecureField("Page token", text: $store.s.fbToken, prompt: Text("EAA…"))
-                DisclosureGroup("Lấy Page token tự động từ Meta app") {
+                if !store.s.fbPageName.isEmpty {
+                    HStack {
+                        PageBadge(compact: true)
+                        Spacer()
+                        Button("Làm mới") { runner.fetchPageInfo() }
+                            .disabled(runner.busyTask != nil)
+                    }
+                }
+                if let issue = runner.fbIssue {
+                    FieldHelp(text: issue, isError: true)
+                }
+                if store.s.fbPages.count > 1 {
+                    Picker("Page đang dùng", selection: Binding(
+                        get: { store.s.fbPageId },
+                        set: { id in if let p = store.s.fbPages.first(where: { $0.id == id }) { runner.selectPage(p) } }
+                    )) {
+                        ForEach(store.s.fbPages) { Text($0.name).tag($0.id) }
+                    }
+                    .disabled(runner.busyTask != nil)
+                }
+                DisclosureGroup(store.s.fbPages.isEmpty ? "Kết nối bằng Meta app (khuyên dùng)" : "Lấy lại danh sách page") {
                     TextField("App ID", text: $appId, prompt: Text("Trong Settings → Basic"))
                     SecureField("App Secret", text: $appSecret, prompt: Text("Trong Settings → Basic"))
                     SecureField("User token", text: $userToken, prompt: Text("Từ Graph API Explorer"))
                     FieldHelp(text: "Cấp quyền pages_show_list, pages_manage_posts, pages_read_engagement (+ business_management nếu Page thuộc Business portfolio). Nhớ chuyển app sang Live.")
-                    Button("Lấy token") {
-                        runner.runTask("Lấy Page token", ["fb-token", "--app-id", appId, "--app-secret", appSecret, "--user-token", userToken]) { out in
-                            let pid = out.firstMatch(of: /page_id\s*=\s*"([^"]+)"/).map { String($0.1) }
-                            let tok = out.firstMatch(of: /token\s*=\s*"([^"]+)"/).map { String($0.1) }
-                            if let pid, let tok {
-                                SettingsStore.shared.s.fbPageId = pid
-                                SettingsStore.shared.s.fbToken = tok
-                                SettingsStore.shared.save()
-                                Runner.shared.note("Đã điền Page ID và token của page đầu tiên.")
-                            }
-                        }
+                    Button("Lấy danh sách page") {
+                        runner.fetchPages(appId: appId, appSecret: appSecret, userToken: userToken)
                     }
                     .buttonStyle(.primary)
                     .disabled(appId.isEmpty || appSecret.isEmpty || userToken.isEmpty || runner.busyTask != nil)
+                }
+                DisclosureGroup("Nhập tay Page ID và token") {
+                    TextField("Page ID", text: $store.s.fbPageId, prompt: Text("Dãy số ID của page"))
+                    SecureField("Page token", text: $store.s.fbToken, prompt: Text("EAA…"))
+                    Button("Kiểm tra page") { runner.fetchPageInfo() }
+                        .disabled(!store.s.hasFacebook || runner.busyTask != nil)
                 }
             } header: {
                 Label("Facebook Page", systemImage: "rectangle.stack")
@@ -575,11 +708,92 @@ struct SettingsView: View {
             }
 
             Section {
-                TextField("Giờ đăng", text: $store.s.postTimes, prompt: Text("07:30, 12:00, 20:30"))
-                if Schedule.isValid(store.s.postTimes) {
-                    FieldHelp(text: "Định dạng HH:MM, cách nhau dấu phẩy. Ví dụ: 07:30, 12:00, 20:30")
+                Toggle("Thêm bước biên tập cho tự nhiên", isOn: $store.s.humanizePass)
+                FieldHelp(text: "Claude soát bài theo hướng dẫn chống \"mùi AI\" trước khi chấm. Tốn thêm khoảng 30% chi phí mỗi bài.")
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text("Bài mẫu của page").font(.callout.weight(.medium))
+                    TextEditor(text: $store.s.styleExamples)
+                        .font(.callout)
+                        .frame(height: 160)
+                        .overlay(RoundedRectangle(cornerRadius: Theme.radiusSm).strokeBorder(Theme.border))
+                        .accessibilityLabel("Bài mẫu của page")
+                }
+                FieldHelp(text: "Dán 3–5 bài muốn học giọng (của bạn hoặc page bạn thích), cách nhau bằng dòng ---. Claude chỉ học văn phong, không chép nội dung.")
+            } header: {
+                Label("Văn phong", systemImage: "text.bubble")
+            }
+
+            Section {
+                Picker("Mẫu ảnh", selection: $store.s.imgTemplate) {
+                    Text("Tối").tag("dark")
+                    Text("Sáng").tag("light")
+                    Text("Nổi bật").tag("bold")
+                }
+                .pickerStyle(.segmented)
+                TextField("Watermark", text: $store.s.watermarkText, prompt: Text("fb.com/tenpage hoặc @tenpage"))
+                Picker("Vị trí watermark", selection: $store.s.watermarkPosition) {
+                    Text("Góc phải dưới").tag("bottom-right")
+                    Text("Góc trái dưới").tag("bottom-left")
+                    Text("Góc phải trên").tag("top-right")
+                    Text("Chéo giữa ảnh").tag("diagonal")
+                }
+                .disabled(store.s.watermarkText.isEmpty)
+                LabeledContent("Độ đậm watermark") {
+                    Slider(value: $store.s.watermarkOpacity, in: 0.2...1).frame(maxWidth: 220)
+                }
+                .disabled(store.s.watermarkText.isEmpty)
+                LabeledContent("Logo") {
+                    HStack {
+                        Text(store.s.logoPath.isEmpty ? "Chưa chọn" : URL(fileURLWithPath: store.s.logoPath).lastPathComponent)
+                            .foregroundStyle(.secondary)
+                        Button("Chọn…") { chooseLogo() }
+                        if !store.s.logoPath.isEmpty {
+                            Button("Bỏ", role: .destructive) { store.s.logoPath = "" }
+                        }
+                    }
+                }
+                DisclosureGroup("Màu") {
+                    TextField("Nền 1 (mẫu Tối)", text: $store.s.bgFrom)
+                    TextField("Nền 2 (mẫu Tối)", text: $store.s.bgTo)
+                    TextField("Màu nhấn / nền mẫu Nổi bật", text: $store.s.accent)
+                }
+                HStack(alignment: .top) {
+                    Button("Xem ảnh mẫu") { runner.previewImage() }
+                        .disabled(runner.busyTask != nil)
+                    Spacer()
+                    if let img = runner.sampleImage {
+                        Image(nsImage: img).resizable().scaledToFit().frame(height: 240)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSm))
+                            .accessibilityLabel("Ảnh mẫu")
+                    }
+                }
+            } header: {
+                Label("Ảnh bài đăng", systemImage: "photo")
+            }
+
+            Section {
+                Picker("Kiểu lịch", selection: $store.s.scheduleMode) {
+                    Text("Ngẫu nhiên mỗi ngày").tag("random")
+                    Text("Giờ cố định").tag("fixed")
+                }
+                .pickerStyle(.segmented)
+                if store.s.scheduleMode == "random" {
+                    Stepper("Số bài mỗi ngày: \(store.s.postsPerDay)", value: $store.s.postsPerDay, in: 1...10)
+                    TimeField(label: "Đăng sớm nhất", value: $store.s.windowStart)
+                    TimeField(label: "Đăng muộn nhất", value: $store.s.windowEnd)
+                    Stepper("Cách nhau tối thiểu: \(store.s.minGap) phút", value: $store.s.minGap, in: 30...240, step: 15)
+                    if store.s.windowEnd <= store.s.windowStart {
+                        FieldHelp(text: "Giờ muộn nhất phải sau giờ sớm nhất", isError: true)
+                    } else {
+                        FieldHelp(text: "Mỗi ngày app tự bốc giờ mới, lẻ phút, không lặp lại, ví dụ 08:17 · 12:52 · 19:34. Khung quá hẹp thì app tự giảm số bài cho đủ khoảng cách.")
+                    }
                 } else {
-                    FieldHelp(text: "Giờ không hợp lệ. Dùng HH:MM, cách nhau dấu phẩy", isError: true)
+                    TextField("Giờ đăng", text: $store.s.postTimes, prompt: Text("07:30, 12:00, 20:30"))
+                    if Schedule.isValid(store.s.postTimes) {
+                        FieldHelp(text: "Định dạng HH:MM, cách nhau dấu phẩy")
+                    } else {
+                        FieldHelp(text: "Giờ không hợp lệ. Dùng HH:MM, cách nhau dấu phẩy", isError: true)
+                    }
                 }
                 Toggle("Tự đăng không chờ duyệt", isOn: $store.s.autoPublish)
                 FieldHelp(text: "Chỉ bài đạt điểm tối thiểu mới tự đăng. Bài thấp hơn vẫn gửi bạn duyệt.")
@@ -622,13 +836,6 @@ struct SettingsView: View {
                     Stepper("Repo GitHub mới: \(store.s.ghRepos)", value: $store.s.ghRepos, in: 0...50, step: 5)
                     Stepper("Repo tạo trong \(store.s.ghDays) ngày", value: $store.s.ghDays, in: 1...30)
                     SecureField("GitHub token", text: $store.s.githubToken, prompt: Text("Không bắt buộc"))
-                }
-                DisclosureGroup("Màu ảnh bài đăng") {
-                    TextField("Nền 1", text: $store.s.bgFrom)
-                    TextField("Nền 2", text: $store.s.bgTo)
-                    TextField("Màu nhấn", text: $store.s.accent)
-                    Button("Xem ảnh mẫu") { runner.previewImage() }
-                        .disabled(runner.busyTask != nil)
                 }
             } header: {
                 Label("Nâng cao", systemImage: "slider.horizontal.3")

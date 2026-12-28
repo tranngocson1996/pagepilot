@@ -6,10 +6,12 @@ description = "Tự động chọn đề, viết, chấm, làm ảnh, duyệt qu
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 feed-rs = "2"
 futures = "0.3"
+rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 resvg = "0.45"
 rusqlite = { version = "0.32", features = ["bundled"] }

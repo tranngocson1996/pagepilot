@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsStore.shared.writeConfig()
         Runner.shared.refresh()
         if SettingsStore.shared.s.autoStartDaemon { Runner.shared.start() }
+        // làm mới tên/ảnh/người theo dõi của page khi mở app
+        if SettingsStore.shared.s.hasFacebook { Runner.shared.fetchPageInfo() }
     }
 
     func applicationWillTerminate(_ notification: Notification) { Runner.shared.stopAll() }
@@ -47,8 +49,11 @@ struct MenuContent: View {
 
     var body: some View {
         Text(runner.running ? "Đang chạy" : "Đã dừng")
-        if runner.running, let next = Schedule.next(store.s.postTimes) {
-            Text("Lượt tới: \(next.formatted(date: .omitted, time: .shortened))")
+        if !store.s.fbPageName.isEmpty {
+            Text(store.s.fbPageName)
+        }
+        if runner.running, let next = nextPlanSlot(runner.todayPlan) {
+            Text("Lượt tới: \(next)")
         }
         Button(runner.running ? "Dừng" : "Bắt đầu chạy") { runner.running ? runner.stop() : runner.start() }
             .disabled(!runner.running && !(store.s.hasClaude && store.s.hasTelegram))
