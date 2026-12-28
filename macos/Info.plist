@@ -13,5 +13,6 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAccentColorName</key><string>AccentColor</string>
 </dict>
 </plist>

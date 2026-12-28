@@ -12,9 +12,13 @@ echo "▸ Build giao diện SwiftUI"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -enable-bare-slash-regex -parse-as-library -target arm64-apple-macos14.0 \
-  macos/PagePilotApp.swift -o "$APP/Contents/MacOS/PagePilot"
+  macos/PagePilotApp.swift macos/Model.swift macos/Theme.swift macos/Views.swift \
+  -o "$APP/Contents/MacOS/PagePilot"
 cp target/release/pagepilot "$APP/Contents/Resources/pagepilot"
 cp macos/Info.plist "$APP/Contents/Info.plist"
+xcrun actool macos/Assets.xcassets --compile "$APP/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 14.0 --accent-color AccentColor \
+  --output-partial-info-plist "$(mktemp -d)/partial.plist" >/dev/null
 
 echo "▸ Icon"
 TMP="$(mktemp -d)"

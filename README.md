@@ -17,7 +17,8 @@ Gom tin (RSS · Hacker News · GitHub repo mới)
 ```
 macos/build-app.sh --install     # build lõi Rust + giao diện SwiftUI → /Applications/PagePilot.app
 ```
-- Có 3 tab: **Bảng điều khiển** (bắt đầu/dừng, kiểm tra kết nối, tạo bài, xem log), **Bài thử** (xem bài và ảnh mà không đăng), **Cài đặt** (điền key và token, lấy chat_id hoặc Page token bằng một nút).
+- Thanh bên có 4 mục: **Tổng quan** (trạng thái, các bước thiết lập, số liệu, bài gần đây), **Bài thử** (xem trước bài và ảnh mà không đăng), **Nhật ký**, **Cài đặt** (lấy chat_id hoặc Page token bằng một nút).
+- Giao diện màu đỏ, hỗ trợ sáng và tối. Design system nằm ở `design-system/pagepilot/MASTER.md`, làm theo skill [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill).
 - Có biểu tượng ✈️ trên thanh menu: đóng cửa sổ thì app vẫn chạy ngầm.
 - Cài đặt và dữ liệu nằm ở `~/Library/Application Support/PagePilot/`.
 - Cần macOS 14 trở lên và Apple Silicon.
