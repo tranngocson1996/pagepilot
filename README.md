@@ -25,6 +25,11 @@ Build trên máy:
 cargo install tauri-cli --version '^2'
 cd desktop/src-tauri && cargo tauri build          # macOS → .app + .dmg ; Windows → .msi + .exe
 ```
+Sửa code nhanh trên Mac (không qua GitHub):
+- `desktop/dev.sh`: mở app ở chế độ phát triển, sửa HTML/CSS/JS trong `desktop/ui` là app tự tải lại ngay; sửa Rust thì tự build lại phần thay đổi.
+- `desktop/install-local.sh`: build và cài thẳng vào /Applications, mất khoảng 35 giây.
+- Cấu hình build dùng LTO "thin" + 16 phần biên dịch: sửa 1 file build lại khoảng 13 giây (trước là khoảng 96 giây).
+
 Build tự động: GitHub → Actions → **Build desktop app** → Run workflow (hoặc đẩy tag `v*`), tải file ở mục Artifacts.
 App chưa ký chứng chỉ: Windows bấm *More info → Run anyway*, macOS chuột phải → *Open* lần đầu.
 
