@@ -45,7 +45,10 @@ Vào https://console.anthropic.com → API Keys → tạo key → dán vào `ant
    ```
    → in ra `page_id` và `token` của Page → dán vào config.
 
-> Đăng lên Page của chính bạn bằng app ở chế độ Development thì **không cần** Meta duyệt app (App Review).
+> Nếu Page nằm trong Business portfolio, thêm quyền `business_management`.
+>
+> **Bắt buộc chuyển app sang Live** (cần điền Privacy Policy URL trong Settings → Basic). Khi app còn ở chế độ Development,
+> bài đăng **chỉ người có vai trò trong app mới thấy**. Bạn chỉ đăng lên Page của chính mình nên thường chỉ cần quyền mức Standard.
 
 ### 4. Kiểm tra
 ```

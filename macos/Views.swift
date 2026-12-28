@@ -544,7 +544,7 @@ struct SettingsView: View {
                     TextField("App ID", text: $appId, prompt: Text("Trong Settings → Basic"))
                     SecureField("App Secret", text: $appSecret, prompt: Text("Trong Settings → Basic"))
                     SecureField("User token", text: $userToken, prompt: Text("Từ Graph API Explorer"))
-                    FieldHelp(text: "Cấp quyền pages_show_list, pages_manage_posts, pages_read_engagement")
+                    FieldHelp(text: "Cấp quyền pages_show_list, pages_manage_posts, pages_read_engagement (+ business_management nếu Page thuộc Business portfolio). Nhớ chuyển app sang Live.")
                     Button("Lấy token") {
                         runner.runTask("Lấy Page token", ["fb-token", "--app-id", appId, "--app-secret", appSecret, "--user-token", userToken]) { out in
                             let pid = out.firstMatch(of: /page_id\s*=\s*"([^"]+)"/).map { String($0.1) }
