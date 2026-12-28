@@ -125,7 +125,49 @@ pub fn extract_json(s: &str) -> Result<Value> {
     let s = strip_think(s);
     let start = s.find('{').ok_or_else(|| anyhow!("không thấy JSON"))?;
     let end = s.rfind('}').ok_or_else(|| anyhow!("JSON không đóng"))?;
-    Ok(serde_json::from_str(&s[start..=end])?)
+    let raw = &s[start..=end];
+    match serde_json::from_str(raw) {
+        Ok(v) => Ok(v),
+        // model nhỏ hay để lọt xuống dòng/tab thật trong chuỗi → mã hoá lại rồi thử lần nữa
+        Err(e) => serde_json::from_str(&repair_json(raw)).map_err(|_| anyhow!(e)),
+    }
+}
+
+/// Mã hoá ký tự điều khiển (xuống dòng, tab) nằm trong chuỗi JSON
+fn repair_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut in_str = false;
+    let mut esc = false;
+    for c in s.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+                out.push(c);
+                continue;
+            }
+            match c {
+                '\\' => {
+                    esc = true;
+                    out.push(c);
+                }
+                '"' => {
+                    in_str = false;
+                    out.push(c);
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => {}
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {}
+                c => out.push(c),
+            }
+        } else {
+            if c == '"' {
+                in_str = true;
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn schema_ok(v: &Value, schema: &Value) -> bool {
@@ -232,6 +274,9 @@ impl Llm {
     }
 
     pub async fn list_models(&self, p: &LlmProvider) -> Result<Vec<String>> {
+        if is_lmstudio(&p.base_url) {
+            let _ = run_lms(&["server", "start"], 60).await;
+        }
         if is_ollama(&p.base_url) {
             let v: Value = self.http.get(format!("{}/api/tags", ollama_root(&p.base_url))).timeout(Duration::from_secs(10)).send().await?.json().await?;
             let names: Vec<String> = v["models"].as_array().cloned().unwrap_or_default().iter().filter_map(|m| m["name"].as_str().map(String::from)).collect();
@@ -333,7 +378,15 @@ impl Llm {
                 "max_tokens": 8192,
             });
             if use_format {
-                body["response_format"] = json!({"type": "json_object"});
+                body["response_format"] = match (&a.schema, is_lmstudio(&p.base_url)) {
+                    // LM Studio: ép đúng khuôn bằng grammar → JSON luôn hợp lệ
+                    (Some(schema), true) => json!({"type": "json_schema", "json_schema": {"name": "output", "strict": true, "schema": schema}}),
+                    _ => json!({"type": "json_object"}),
+                };
+            }
+            if is_local(&p.base_url) {
+                // model local (Gemma 4, Qwen…) mặc định "suy nghĩ ngầm" rất dài → chậm gấp ~5 lần, có khi trả lời rỗng
+                body["reasoning_effort"] = json!("none");
             }
             let mut rb = self.http.post(&url).timeout(timeout).json(&body);
             if !p.api_key.is_empty() {
@@ -406,6 +459,8 @@ impl Llm {
         if self.lms_loaded.lock().unwrap().contains(&key) {
             return;
         }
+        // máy vừa khởi động lại thì máy chủ LM Studio chưa chạy → bật (đã chạy thì lệnh này không làm gì)
+        let _ = run_lms(&["server", "start"], 60).await;
         let _ = run_lms(&["unload", "--all"], 60).await;
         match run_lms(&["load", model, "--context-length", "16384", "--yes"], 300).await {
             Ok(_) => tracing::info!("LM Studio: đã nạp {model} (ngữ cảnh 16K)"),
@@ -446,6 +501,7 @@ impl Llm {
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "stream": false,
             "options": {"num_ctx": 16384, "temperature": 0.7},
+            "think": false,
             "keep_alive": "10m",
         });
         if json_mode {
@@ -599,6 +655,13 @@ impl Llm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repairs_raw_newlines_in_strings() {
+        let raw = "{\"post\": \"Dòng 1\nDòng 2 có \\\"ngoặc\\\"\", \"image_title\": \"A\"}";
+        let v = extract_json(raw).unwrap();
+        assert_eq!(v["post"], "Dòng 1\nDòng 2 có \"ngoặc\"");
+    }
 
     #[test]
     fn json_from_fenced_and_think() {

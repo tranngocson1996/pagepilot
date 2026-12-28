@@ -210,9 +210,15 @@ async fn main() -> Result<()> {
                     println!("Lượt tới:     {}", schedule::next_slot(&app.db, &app.cfg.page).unwrap_or("-".into()));
                     Ok(())
                 }
-                Cmd::Once => pipeline::run_once(&app).await,
+                Cmd::Once => {
+                    let r = pipeline::run_once(&app).await;
+                    app.llm.release().await;
+                    r
+                }
                 Cmd::DryRun => {
-                    let id = pipeline::generate(&app).await?;
+                    let res = pipeline::generate(&app).await;
+                    app.llm.release().await;
+                    let id = res?;
                     let p = app.db.get_post(id)?.context("không thấy bài")?;
                     println!("\n===== BÀI #{} · {} điểm =====\n{}\n", p.id, p.score, p.body);
                     for img in p.images() {

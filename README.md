@@ -76,6 +76,19 @@ Muốn tự chạy khi bật máy: xem `deploy/com.pagepilot.plist` (macOS) ho�
 - **Ảnh:** 3 mẫu (Tối / Sáng / Nổi bật), watermark chữ (4 vị trí, chỉnh độ đậm), logo PNG.
 - **Facebook:** app hiện tên, ảnh đại diện, số người theo dõi của page, cho chọn page nếu bạn quản lý nhiều page, và báo rõ token đang thiếu quyền nào.
 
+## Viết theo lô và hàng chờ đăng
+
+- Mỗi ngày tới **giờ viết lô** (mặc định 22:00), app viết đủ số bài cho các lượt sắp tới theo "số bài mỗi ngày" (trừ bài còn tồn), rồi gửi cả lô qua Telegram.
+- **✅ Duyệt** đưa bài vào hàng chờ và tự đăng ở khung giờ ngẫu nhiên kế tiếp. **🚀 Đăng ngay** đăng luôn. Màn Tổng quan có thẻ "Lịch đăng sắp tới" cho biết giờ nào đăng bài nào.
+- Tới giờ đăng mà hàng chờ trống: app nhắc bạn duyệt nếu còn bài chờ duyệt, còn không thì viết 1 bài ngay.
+- Lệnh: `./pagepilot batch [--count N]`, Telegram `/batch`, `/queue`.
+
+## Model chạy trên máy (LM Studio)
+
+- Cài LM Studio, tải `google/gemma-4-12b` bản MLX (khoảng 7 GB), bật "LM Studio" trong Cài đặt → AI viết bài.
+- App tự bật máy chủ LM Studio, nạp model với ngữ cảnh 16K, **tắt chế độ suy nghĩ ngầm** (nhanh hơn khoảng 5 lần), ép JSON đúng khuôn, và **nhả RAM ngay** khi viết xong lô.
+- Đo trên M4 Pro 24 GB: khoảng 3 phút cho 1 bài (2 vòng viết và chấm).
+
 ## Lệnh trong Telegram
 | Lệnh | Tác dụng |
 |---|---|
