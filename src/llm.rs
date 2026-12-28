@@ -61,6 +61,15 @@ fn truncate_chars(s: &str, ratio: f32) -> String {
     s.chars().take(n).collect()
 }
 
+/// Ollama chạy trên máy (cổng 11434) — dùng API riêng để đặt cửa sổ ngữ cảnh lớn
+fn is_ollama(base_url: &str) -> bool {
+    base_url.contains(":11434") || base_url.to_lowercase().contains("ollama")
+}
+
+fn ollama_root(base_url: &str) -> String {
+    base_url.trim_end_matches('/').trim_end_matches("/v1").to_string()
+}
+
 fn gemini_version(id: &str) -> Option<Vec<u32>> {
     // đúng dạng "gemini-<số>-flash", không hậu tố
     let v = id.strip_prefix("gemini-")?.strip_suffix("-flash")?;
@@ -96,9 +105,9 @@ fn schema_ok(v: &Value, schema: &Value) -> bool {
 
 /// Danh sách model ứng viên theo thứ tự ưu tiên (thử lần lượt khi model trước hết lượt)
 fn pick_models(base_url: &str, ids: &[String]) -> Vec<String> {
-    const SKIP: [&str; 16] = [
+    const SKIP: [&str; 20] = [
         "embed", "tts", "audio", "whisper", "image", "vision-preview", "guard", "live", "moderation", "transcribe", "8b", "nano", "1b", "omni",
-        "customtools", "banana",
+        "customtools", "banana", "orpheus", "playai", "compound", "coder",
     ];
     let clean: Vec<String> = ids.iter().map(|m| m.trim_start_matches("models/").to_string()).collect();
     let usable: Vec<String> = clean.iter().filter(|m| !SKIP.iter().any(|k| m.to_lowercase().contains(k))).cloned().collect();
@@ -130,6 +139,13 @@ fn pick_models(base_url: &str, ids: &[String]) -> Vec<String> {
         }
         for m in &free {
             push(m);
+        }
+    } else if is_ollama(base_url) {
+        // máy 24 GB: Gemma 4 12B / Qwen ≤ 14B là vừa; ưu tiên Gemma (tiếng Việt tốt)
+        for pref in ["gemma4", "gemma3", "qwen3", "qwen2.5", "llama"] {
+            for m in usable.iter().filter(|m| m.starts_with(pref)) {
+                push(m);
+            }
         }
     } else if base_url.contains("groq") {
         for pref in ["llama-3.3-70b", "gpt-oss-120b", "qwen", "70b", "llama"] {
@@ -177,6 +193,14 @@ impl Llm {
     }
 
     pub async fn list_models(&self, p: &LlmProvider) -> Result<Vec<String>> {
+        if is_ollama(&p.base_url) {
+            let v: Value = self.http.get(format!("{}/api/tags", ollama_root(&p.base_url))).timeout(Duration::from_secs(10)).send().await?.json().await?;
+            let names: Vec<String> = v["models"].as_array().cloned().unwrap_or_default().iter().filter_map(|m| m["name"].as_str().map(String::from)).collect();
+            if names.is_empty() {
+                bail!("Ollama chưa có model nào — chạy: ollama pull gemma4:12b");
+            }
+            return Ok(names);
+        }
         let mut rb = self.http.get(format!("{}/models", p.base_url.trim_end_matches('/'))).timeout(Duration::from_secs(30));
         if !p.api_key.is_empty() {
             rb = rb.bearer_auth(&p.api_key);
@@ -207,6 +231,12 @@ impl Llm {
         self.bad_models.lock().unwrap().insert((provider.to_string(), model.to_string()), until);
     }
 
+    /// Mọi model ứng viên của nhà này đều đang bị tạm bỏ qua → khỏi gọi
+    fn provider_blocked(&self, p: &LlmProvider) -> bool {
+        let list = self.resolved.lock().unwrap().get(&p.name).cloned();
+        list.is_some_and(|l| !l.is_empty() && l.iter().all(|m| self.model_bad(&p.name, m)))
+    }
+
     /// Model dùng lúc này: model cố định, hoặc ứng viên đầu tiên chưa hết lượt
     async fn model_for(&self, p: &LlmProvider) -> Result<String> {
         if p.model.trim() != "auto" && !p.model.trim().is_empty() {
@@ -230,7 +260,14 @@ impl Llm {
     }
 
     async fn call_openai(&self, p: &LlmProvider, a: &Ask<'_>, shrink: f32) -> std::result::Result<(String, String), Fail> {
-        let model = self.model_for(p).await.map_err(|e| Fail::Next(format!("không chọn được model: {e:#}")))?;
+        let model = self.model_for(p).await.map_err(|e| {
+            let msg = format!("{e:#}");
+            if msg.contains("Connection refused") || msg.contains("chưa có model") {
+                Fail::Exhausted(if msg.contains("chưa có model") { msg } else { "chưa chạy trên máy này".into() })
+            } else {
+                Fail::Next(format!("không chọn được model: {msg}"))
+            }
+        })?;
         let mut system = truncate_chars(a.system, shrink);
         let user = truncate_chars(&a.user, shrink);
         if let Some(schema) = &a.schema {
@@ -238,6 +275,9 @@ impl Llm {
                 "\n\nCHỈ trả về MỘT object JSON hợp lệ, không markdown, không giải thích, đúng schema sau:\n{}",
                 serde_json::to_string(schema).unwrap_or_default()
             );
+        }
+        if is_ollama(&p.base_url) {
+            return self.call_ollama(p, &model, &system, &user, a.schema.is_some()).await;
         }
         let mut use_format = a.schema.is_some();
         let url = format!("{}/chat/completions", p.base_url.trim_end_matches('/'));
@@ -296,6 +336,9 @@ impl Llm {
                 }
                 401 | 403 => return Err(Fail::Exhausted(format!("key không hợp lệ (HTTP {status})"))),
                 402 => return Err(Fail::Exhausted("hết credit".into())),
+                400 if (low.contains("does not support") || low.contains("not supported")) && !low.contains("response_format") => {
+                    return Err(Fail::ModelQuota(model))
+                }
                 400 if use_format => {
                     // model không hỗ trợ response_format → bỏ đi, giữ hướng dẫn JSON trong prompt
                     use_format = false;
@@ -314,12 +357,45 @@ impl Llm {
         }
     }
 
+    /// Gọi Ollama bằng API riêng: đặt num_ctx 16K (mặc định chỉ ~4K, sẽ cắt mất hướng dẫn)
+    async fn call_ollama(&self, p: &LlmProvider, model: &str, system: &str, user: &str, json_mode: bool) -> std::result::Result<(String, String), Fail> {
+        let mut body = json!({
+            "model": model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "stream": false,
+            "options": {"num_ctx": 16384, "temperature": 0.7},
+            "keep_alive": "10m",
+        });
+        if json_mode {
+            body["format"] = json!("json");
+        }
+        // máy yếu có thể chậm: cho tối đa 10 phút mỗi lượt
+        let resp = self
+            .http
+            .post(format!("{}/api/chat", ollama_root(&p.base_url)))
+            .timeout(Duration::from_secs(600))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| if e.is_connect() { Fail::Exhausted("Ollama chưa chạy (mở app Ollama hoặc `brew services start ollama`)".into()) } else { Fail::Next(format!("Ollama: {e}")) })?;
+        let status = resp.status();
+        let v: Value = resp.json().await.map_err(|e| Fail::Next(format!("phản hồi lạ: {e}")))?;
+        if !status.is_success() {
+            return Err(Fail::Next(format!("Ollama HTTP {status}: {}", v["error"].as_str().unwrap_or(""))));
+        }
+        let content = v["message"]["content"].as_str().unwrap_or("").to_string();
+        if content.trim().is_empty() {
+            return Err(Fail::Next("trả lời rỗng".into()));
+        }
+        Ok((strip_think(&content), model.to_string()))
+    }
+
     /// Hỏi theo chuỗi nhà cung cấp. `a.tools` (web_fetch…) chỉ Claude hỗ trợ.
     pub async fn ask(&self, a: Ask<'_>) -> Result<Answer> {
         let mut errors = vec![];
         if a.tools.is_none() {
             for p in &self.providers {
-                if self.is_exhausted(&p.name) {
+                if self.is_exhausted(&p.name) || self.provider_blocked(p) {
                     continue;
                 }
                 let mut shrink = 1.0f32;
@@ -474,6 +550,14 @@ mod tests {
         .collect();
         let l = pick_models("https://generativelanguage.googleapis.com/v1beta/openai", &ids);
         assert_eq!(l, vec!["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"]);
+    }
+
+    #[test]
+    fn ollama_prefers_gemma4_and_skips_non_chat() {
+        let ids: Vec<String> = ["qwen2.5:14b", "gemma4:12b", "nomic-embed-text:latest"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(pick_models("http://localhost:11434/v1", &ids)[0], "gemma4:12b");
+        let groq: Vec<String> = ["canopylabs/orpheus-v1-english", "openai/gpt-oss-120b"].iter().map(|s| s.to_string()).collect();
+        assert!(!pick_models("https://api.groq.com/openai/v1", &groq).iter().any(|m| m.contains("orpheus")));
     }
 
     #[test]
