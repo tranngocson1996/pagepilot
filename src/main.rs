@@ -58,6 +58,11 @@ enum Cmd {
     Plan,
     /// Thử từng nhà cung cấp AI (miễn phí trước, Claude sau)
     LlmTest,
+    /// Thử lấy ảnh thật (có watermark) từ 1 link, không tốn AI
+    SourceImages {
+        #[arg(long)]
+        url: String,
+    },
     /// Thử dựng ảnh không tốn API: data/preview.png
     PreviewImage {
         #[arg(long, default_value = "Repo mới giúp bạn tự động hoá Excel bằng AI")]
@@ -103,6 +108,21 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::TgChatId => return tg_chat_id(&cfg).await,
+        Cmd::SourceImages { url } => {
+            let page = media::fetch_source(&url).await?;
+            println!("Trang: {} — {} ảnh ứng viên, {} ký tự chữ", page.title.trim(), page.images.len(), page.text.chars().count());
+            let dir = base_dir.join("data").join("images");
+            std::fs::create_dir_all(&dir)?;
+            let stem = format!("thu-{}", chrono::Local::now().format("%H%M%S"));
+            let imgs = media::source_images(&[page], &cfg.image, &cfg.image.font_family, &dir, &stem).await;
+            if imgs.is_empty() {
+                println!("Không có ảnh dùng được");
+            }
+            for p in imgs {
+                println!("Ảnh: {}", p.display());
+            }
+            return Ok(());
+        }
         Cmd::PreviewImage { title, subtitle } => {
             std::fs::create_dir_all(base_dir.join("data"))?;
             let out = base_dir.join("data/preview.png");

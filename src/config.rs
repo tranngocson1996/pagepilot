@@ -143,6 +143,10 @@ pub struct ImageCfg {
     pub watermark_right: String,
     /// Phủ chữ watermark mờ lặp lại khắp ảnh
     pub watermark_tile: bool,
+    /// Repo GitHub: chụp README (giao diện tối, khung cửa sổ Mac) bằng Chrome/Edge chạy ngầm
+    pub readme_screenshot: bool,
+    /// Đường dẫn Chrome/Edge/Chromium — trống thì tự tìm
+    pub browser_path: String,
 }
 
 impl Default for ImageCfg {
@@ -162,6 +166,8 @@ impl Default for ImageCfg {
             max_images: 4,
             watermark_right: String::new(),
             watermark_tile: true,
+            readme_screenshot: true,
+            browser_path: String::new(),
         }
     }
 }

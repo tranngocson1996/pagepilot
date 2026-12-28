@@ -84,6 +84,7 @@ struct AppSettings: Codable, Equatable {
     var maxImages = 4
     var watermarkRight = ""
     var watermarkTile = true
+    var readmeShot = true
 
     static let oldDefaultRSS = """
     https://techcrunch.com/category/artificial-intelligence/feed/
@@ -174,6 +175,7 @@ extension AppSettings {
         maxImages = v(.maxImages, maxImages)
         watermarkRight = v(.watermarkRight, watermarkRight)
         watermarkTile = v(.watermarkTile, watermarkTile)
+        readmeShot = v(.readmeShot, readmeShot)
         // nâng cấp: danh sách RSS mặc định cũ → mới (thêm báo công nghệ Việt)
         if rss.trimmingCharacters(in: .whitespacesAndNewlines) == AppSettings.oldDefaultRSS.trimmingCharacters(in: .whitespacesAndNewlines) {
             rss = AppSettings.defaultRSS
@@ -254,6 +256,7 @@ extension AppSettings {
         max_images = \(maxImages)
         watermark_right = \(q(watermarkRight))
         watermark_tile = \(watermarkTile)
+        readme_screenshot = \(readmeShot)
         font_family = "Arial, Helvetica, DejaVu Sans, Noto Sans, sans-serif"
         bg_from = \(q(bgFrom))
         bg_to = \(q(bgTo))

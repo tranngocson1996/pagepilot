@@ -318,7 +318,7 @@ pub fn final_body(post: &str, sources: &[String], signature: &str, break_links: 
     let mut out = paras.join("\n\n");
     if !sources.is_empty() {
         let links: Vec<String> = sources.iter().map(|u| if break_links { media::break_link(u) } else { u.clone() }).collect();
-        out += &format!("\n\nSource 🔗:\n\n{}", links.join("\n\n"));
+        out += &if links.len() == 1 { format!("\n\nNguồn: {}", links[0]) } else { format!("\n\nSource 🔗:\n\n{}", links.join("\n\n")) };
     }
     out
 }
@@ -485,6 +485,12 @@ mod tests {
             b,
             "Tiêu đề 👀\n\nĐoạn 1.\n\nĐoạn 2.\n\nFb Trang Của Tôi.\n\nĐoạn 3.\n\nAnh em nghĩ sao?\n\nSource 🔗:\n\nhttps://www. youtube. com/watch?v=x\n\nhttps://blog. google/a"
         );
+    }
+
+    #[test]
+    fn single_source_uses_nguon_line() {
+        let b = final_body("Câu đầu.\n\nĐoạn hai.", &["https://github.com/opendatalab/MinerU".into()], "", true);
+        assert_eq!(b, "Câu đầu.\n\nĐoạn hai.\n\nNguồn: https://github. com/opendatalab/MinerU");
     }
 
     #[test]

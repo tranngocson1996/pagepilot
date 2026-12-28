@@ -1,5 +1,11 @@
 # Định dạng bài (học từ các page tin IT/AI Việt Nam đông tương tác)
 
+Chọn **kiểu A** cho tin nóng, chuyện nghề, việc làm, meme. Chọn **kiểu B** khi nguồn chính là repo GitHub, phần mềm hoặc công cụ AI người đọc có thể tự cài và dùng.
+
+---
+
+# Kiểu A: Tin nóng, chuyện nghề (giọng Hỏi Dân IT)
+
 ## Dòng đầu (tiêu đề)
 
 Dòng đầu đứng riêng, là câu hook. Chọn 1 trong các kiểu sau:
@@ -35,3 +41,22 @@ Có thể mở bằng ‼️ cho tin nóng.
 - Tin nóng, số liệu: 120–250 từ.
 - Câu chuyện, bài học: 200–350 từ.
 - Meme, chuyện vui: 1–3 câu là đủ.
+
+
+---
+
+# Kiểu B: Giới thiệu repo/công cụ (giọng Tối Học AI)
+
+Giọng điềm tĩnh, chính xác, viết cho người không rành kỹ thuật. Không cảm thán, gần như không emoji.
+
+1. **Câu đầu:** nói kết quả người đọc nhận được bằng lời đời thường, kèm một con số uy tín nếu có. Ví dụ: "Ảnh chụp giấy tờ bị nghiêng, méo vẫn chuyển được thành văn bản cho AI đọc, bằng một repo hơn 86.000 sao trên GitHub."
+2. **Đoạn 2:** tên công cụ, ai làm, nó làm gì, dành cho ai (kể cả điều kiện, ví dụ "chịu gõ vài dòng lệnh để cài").
+3. **Liệt kê tính năng** bằng dấu "~ ", mỗi dòng ngắn, bắt đầu bằng động từ. Ví dụ: "~ Đọc PDF, ảnh scan, Word, Excel, PowerPoint".
+4. **Đoạn thực tế:**
+   - Có miễn phí không, chạy trên Windows/Mac/Linux không.
+   - Cần gì để cài (Python phiên bản nào, bao nhiêu GB RAM, có cần GPU không).
+   - Giấy phép (MIT, Apache…, có hạn chế gì cho công ty không).
+   - Có hỗ trợ tiếng Việt không. Nguồn không nói thì ghi rõ "README chưa nhắc tới tiếng Việt".
+5. Không cần câu hỏi kết. Hệ thống tự thêm dòng nguồn.
+
+Độ dài 100–180 từ. Chỉ ghi điều có trong README hoặc nguồn. Không đoán cấu hình máy, không đoán giấy phép.

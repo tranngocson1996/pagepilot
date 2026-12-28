@@ -627,6 +627,11 @@ struct SettingsView: View {
         }
     }
 
+    private func appendSample(_ text: String) {
+        let cur = store.s.styleExamples.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.s.styleExamples = cur.isEmpty ? text : cur + "\n\n---\n\n" + text
+    }
+
     private func chooseLogo() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
@@ -781,9 +786,11 @@ struct SettingsView: View {
                 HStack {
                     FieldHelp(text: "Dán 3–5 bài muốn học giọng, cách nhau bằng dòng ---. AI chỉ học văn phong, không chép nội dung.")
                     Spacer()
-                    if store.s.styleExamples.isEmpty {
-                        Button("Dùng mẫu page tin IT") { store.s.styleExamples = samplePostsIT }
+                    Menu("Chèn bài mẫu") {
+                        Button("Tin nóng, chuyện nghề IT") { appendSample(samplePostsIT) }
+                        Button("Giới thiệu repo/công cụ AI") { appendSample(samplePostsTool) }
                     }
+                    .fixedSize()
                 }
             } header: {
                 Label("Văn phong", systemImage: "text.bubble")
@@ -805,6 +812,10 @@ struct SettingsView: View {
                 }
                 if !store.s.fbPageName.isEmpty && store.s.watermarkRight.isEmpty {
                     Button("Điền \"Fb \(store.s.fbPageName)\" vào góc phải") { store.s.watermarkRight = "Fb \(store.s.fbPageName)" }
+                }
+                if store.s.imageMode == "source" {
+                    Toggle("Repo GitHub: chụp README trong khung cửa sổ Mac", isOn: $store.s.readmeShot)
+                    FieldHelp(text: "Dùng Chrome/Edge có sẵn trên máy, chạy ngầm với hồ sơ riêng, không đụng trình duyệt của bạn.")
                 }
                 Toggle("Phủ chữ mờ khắp ảnh (chống lấy ảnh)", isOn: $store.s.watermarkTile)
                 if store.s.watermarkTile {

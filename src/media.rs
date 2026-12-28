@@ -306,8 +306,157 @@ pub fn stamp(img: &image::DynamicImage, cfg: &ImageCfg, font_family: &str, out: 
     Ok(())
 }
 
+// ---------------- Chụp README GitHub ----------------
+
+/// Tìm Chrome/Edge/Brave/Chromium trên máy
+pub fn find_browser(custom: &str) -> Option<PathBuf> {
+    if !custom.trim().is_empty() {
+        let p = PathBuf::from(custom.trim());
+        return p.exists().then_some(p);
+    }
+    let candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/google-chrome",
+        "/usr/bin/microsoft-edge",
+        "/snap/bin/chromium",
+    ];
+    candidates.iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+fn fmt_stars(n: i64) -> String {
+    if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0).replace(".0k", "k")
+    } else {
+        n.to_string()
+    }
+}
+
+/// README dạng HTML (GitHub render sẵn) + số sao → trang HTML giao diện tối → chụp bằng trình duyệt chạy ngầm
+pub async fn readme_screenshot(owner: &str, repo: &str, browser: &Path, workdir: &Path) -> Result<image::DynamicImage> {
+    let client = http();
+    let api = format!("https://api.github.com/repos/{owner}/{repo}");
+    let info: serde_json::Value = client.get(&api).header("Accept", "application/vnd.github+json").send().await?.json().await?;
+    let stars = info["stargazers_count"].as_i64().unwrap_or(0);
+    let html = client
+        .get(format!("{api}/readme"))
+        .header("Accept", "application/vnd.github.html")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let page = format!(
+        r##"<!doctype html><html><head><meta charset="utf-8">
+<base href="https://raw.githubusercontent.com/{owner}/{repo}/HEAD/">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5/github-markdown-dark.css">
+<style>
+body{{margin:0;background:#0d1117}}
+.hd{{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #30363d;padding:14px 36px;color:#e6edf3;font:600 15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+.hd .tab{{border-bottom:2px solid #f78166;padding-bottom:12px;margin-bottom:-15px}}
+.star{{border:1px solid #30363d;border-radius:6px;padding:5px 12px;background:#21262d;font-weight:500}}
+.markdown-body{{box-sizing:border-box;padding:28px 40px;font-size:17px}}
+</style></head><body>
+<div class="hd"><span class="tab">README</span><span class="star">★ Star {stars}</span></div>
+<article class="markdown-body">{html}</article></body></html>"##,
+        stars = fmt_stars(stars)
+    );
+    std::fs::create_dir_all(workdir)?;
+    let html_path = workdir.join("readme.html");
+    let shot = workdir.join("readme.png");
+    let _ = std::fs::remove_file(&shot);
+    std::fs::write(&html_path, page)?;
+    let status = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::process::Command::new(browser)
+            .args([
+                "--headless=new",
+                "--disable-gpu",
+                "--hide-scrollbars",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--force-device-scale-factor=1",
+                "--window-size=1100,1380",
+                "--virtual-time-budget=10000",
+            ])
+            // hồ sơ riêng, không đụng trình duyệt của bạn
+            .arg(format!("--user-data-dir={}", workdir.join("browser-profile").display()))
+            .arg(format!("--screenshot={}", shot.display()))
+            .arg(format!("file://{}", html_path.display()))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status(),
+    )
+    .await
+    .map_err(|_| anyhow!("trình duyệt chụp quá lâu"))??;
+    if !status.success() || !shot.exists() {
+        return Err(anyhow!("trình duyệt không chụp được"));
+    }
+    Ok(image::open(&shot)?)
+}
+
+/// Đặt ảnh vào khung cửa sổ macOS (thanh tiêu đề có 3 chấm đỏ-vàng-xanh)
+pub fn mac_frame(img: &image::DynamicImage) -> Result<image::DynamicImage> {
+    let (iw, ih) = img.dimensions();
+    let pad = 22u32;
+    let bar = 46u32;
+    let w = iw + pad * 2;
+    let h = ih + bar + pad;
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+    let uri = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">
+<rect width="{w}" height="{h}" fill="#161616"/>
+<rect x="1" y="1" width="{iw2}" height="{ih2}" rx="14" fill="#1f1f1f" stroke="#3a3a3a"/>
+<circle cx="30" cy="23" r="7.5" fill="#ff5f57"/><circle cx="54" cy="23" r="7.5" fill="#febc2e"/><circle cx="78" cy="23" r="7.5" fill="#28c840"/>
+<image href="{uri}" x="{pad}" y="{bar}" width="{iw}" height="{ih}"/>
+</svg>"##,
+        iw2 = w - 2,
+        ih2 = h - 2
+    );
+    let opt = usvg::Options::default();
+    let tree = usvg::Tree::from_str(&svg, &opt)?;
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow!("không tạo được khung"))?;
+    resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
+    let rgba = image::RgbaImage::from_raw(w, h, pixmap.data().to_vec()).ok_or_else(|| anyhow!("lỗi khung"))?;
+    Ok(image::DynamicImage::ImageRgba8(rgba))
+}
+
+fn github_repo(url: &str) -> Option<(String, String)> {
+    let u = Url::parse(url).ok()?;
+    if u.host_str()? != "github.com" {
+        return None;
+    }
+    let parts: Vec<&str> = u.path().trim_matches('/').split('/').collect();
+    (parts.len() >= 2 && !parts[0].is_empty()).then(|| (parts[0].to_string(), parts[1].to_string()))
+}
+
 /// Ảnh thật cho bài: tải từ các trang nguồn, đóng watermark, trả về đường dẫn
 pub async fn source_images(pages: &[SourcePage], cfg: &ImageCfg, font_family: &str, dir: &Path, stem: &str) -> Vec<PathBuf> {
+    let mut out = vec![];
+    // Repo GitHub: ảnh đầu là README chụp trong khung cửa sổ Mac
+    if cfg.readme_screenshot {
+        if let Some((owner, repo)) = pages.iter().find_map(|p| github_repo(&p.url)) {
+            match find_browser(&cfg.browser_path) {
+                Some(browser) => match readme_screenshot(&owner, &repo, &browser, &dir.join(".shot")).await.and_then(|i| mac_frame(&i)) {
+                    Ok(framed) => {
+                        let path = dir.join(format!("{stem}-0.jpg"));
+                        match stamp(&framed, cfg, font_family, &path) {
+                            Ok(()) => out.push(path),
+                            Err(e) => tracing::warn!("Không đóng được watermark README: {e:#}"),
+                        }
+                    }
+                    Err(e) => tracing::warn!("Không chụp được README {owner}/{repo}: {e:#}"),
+                },
+                None => tracing::info!("Không thấy Chrome/Edge → bỏ qua chụp README"),
+            }
+        }
+    }
     let mut urls = vec![];
     // xen kẽ: ảnh chính của từng nguồn trước, rồi ảnh phụ
     let max_len = pages.iter().map(|p| p.images.len()).max().unwrap_or(0);
@@ -319,8 +468,7 @@ pub async fn source_images(pages: &[SourcePage], cfg: &ImageCfg, font_family: &s
         }
     }
     dedup(&mut urls);
-    let imgs = download_images(&urls, cfg.max_images.max(1)).await;
-    let mut out = vec![];
+    let imgs = download_images(&urls, cfg.max_images.max(1).saturating_sub(out.len())).await;
     for (i, img) in imgs.iter().enumerate() {
         let path = dir.join(format!("{stem}-{}.jpg", i + 1));
         match stamp(img, cfg, font_family, &path) {
@@ -346,6 +494,14 @@ mod tests {
     fn breaks_links_like_sample() {
         assert_eq!(break_link("https://www.youtube.com/watch?v=VeMA9WGKxOg"), "https://www. youtube. com/watch?v=VeMA9WGKxOg");
         assert_eq!(break_link("https://nghien.ai/viec-lam"), "https://nghien. ai/viec-lam");
+    }
+
+    #[test]
+    fn repo_from_url() {
+        assert_eq!(github_repo("https://github.com/opendatalab/MinerU"), Some(("opendatalab".into(), "MinerU".into())));
+        assert_eq!(github_repo("https://example.com/a/b"), None);
+        assert_eq!(fmt_stars(86_612), "86.6k");
+        assert_eq!(fmt_stars(7_000), "7k");
     }
 
     #[test]

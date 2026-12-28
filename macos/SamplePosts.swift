@@ -52,3 +52,18 @@ Nếu Google thực sự tung Neon 2 vào đầu năm 2027, anh em kỳ vọng n
 
 Antigravity cứ thế thôi 😔
 """
+
+/// Bài mẫu kiểu giới thiệu repo/công cụ (giọng điềm tĩnh, liệt kê bằng "~")
+let samplePostsTool = """
+Ảnh chụp giấy tờ bị nghiêng, méo vẫn chuyển được thành văn bản cho AI đọc, bằng một repo hơn 86.000 sao trên GitHub.
+
+MinerU của nhóm OpenDataLab chuyển PDF, ảnh scan và file Office sang văn bản gọn gàng, dành cho ai hay đưa tài liệu nhiều bảng, nhiều công thức cho AI và chịu gõ vài dòng lệnh để cài.
+
+~ Đọc PDF, ảnh scan, Word, Excel, PowerPoint
+~ Lấy được cả bảng, công thức và hình vẽ
+~ Ghép lại bảng bị cắt qua hai trang
+~ Mặc định xử lý trên máy, không tự gửi tài liệu đi
+~ Tìm chữ trong những file đã đọc
+
+Cài trên máy thì miễn phí, chạy được trên Windows, Mac, Linux, cần Python 3.11 đến 3.14; mức đọc cơ bản cần 2 GB RAM, mức chất lượng cao cần từ 8 GB. Giấy phép riêng dựa trên Apache 2.0, công ty rất lớn phải xin phép thêm. README chưa nhắc tới tiếng Việt.
+"""
