@@ -1,0 +1,47 @@
+# Build app PagePilot (Tauri) cho macOS và Windows.
+# Chạy tay (Actions → Build desktop app → Run workflow) hoặc khi đẩy tag v* (vd v0.2.0).
+# Lưu ý: repo riêng tư tính phút chạy — máy macOS nhân 10, Windows nhân 2.
+name: Build desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS
+            bundles: app,dmg
+          - os: windows-latest
+            name: Windows
+            bundles: msi,nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+      - name: Test lõi
+        run: cargo test --release -p pagepilot
+      - name: Build app
+        working-directory: desktop/src-tauri
+        run: cargo tauri build --bundles ${{ matrix.bundles }}
+      - name: Build bản dòng lệnh
+        run: cargo build --release -p pagepilot --bin pagepilot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PagePilot-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+            target/release/pagepilot
+            target/release/pagepilot.exe
