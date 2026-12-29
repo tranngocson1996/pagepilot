@@ -21,6 +21,81 @@ pub struct Config {
     /// Các nhà cung cấp AI miễn phí (chuẩn OpenAI), thử theo thứ tự trước Claude
     #[serde(default)]
     pub llm: Vec<LlmProvider>,
+    #[serde(default)]
+    pub assistant: Assistant,
+    #[serde(default)]
+    pub radar: Radar,
+}
+
+/// Trợ lý chăm khách: trả lời tin nhắn Messenger + bình luận trên Page
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(default)]
+pub struct Assistant {
+    pub enabled: bool,
+    pub messages: bool,
+    pub comments: bool,
+    /// Khi người bình luận hỏi giá/cần tư vấn: nhắn riêng cho họ (private reply, 1 lần/bình luận)
+    pub private_reply: bool,
+    /// Bấm thích bình luận đã trả lời
+    pub like_comments: bool,
+    pub poll_seconds: u64,
+    /// File kiến thức sản phẩm (cạnh config.toml)
+    pub knowledge_file: String,
+    /// Có các từ này → luôn chuyển cho người thật
+    pub escalate_keywords: Vec<String>,
+    /// Tin nhắn chờ gửi khách khi chuyển cho người thật (trống = không gửi)
+    pub holding_message: String,
+    /// Bạn tự trả lời trong cuộc trò chuyện → AI ngừng ở cuộc đó bấy nhiêu giờ
+    pub pause_hours_after_human: i64,
+    /// Chỉ trả lời bình luận của bài đăng trong bấy nhiêu ngày gần đây
+    pub comment_days: i64,
+}
+
+impl Default for Assistant {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            messages: true,
+            comments: true,
+            private_reply: false,
+            like_comments: true,
+            poll_seconds: 45,
+            knowledge_file: "knowledge.md".into(),
+            escalate_keywords: ["hoàn tiền", "khiếu nại", "lừa đảo", "bảo hành", "đổi trả", "luật sư", "tố cáo", "hủy đơn", "huỷ đơn"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            holding_message: "Dạ shop đã nhận được tin nhắn, nhân viên sẽ phản hồi bạn sớm nhất nhé!".into(),
+            pause_hours_after_human: 6,
+            comment_days: 7,
+        }
+    }
+}
+
+/// Radar: theo dõi nguồn công khai (RSS, trang web, GitHub) → báo Telegram
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(default)]
+pub struct Radar {
+    pub enabled: bool,
+    pub interval_minutes: u64,
+    /// Tóm tắt thay đổi bằng AI (tốn lượt gọi AI)
+    pub summarize: bool,
+    pub items: Vec<RadarItem>,
+}
+
+impl Default for Radar {
+    fn default() -> Self {
+        Self { enabled: false, interval_minutes: 30, summarize: true, items: vec![] }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct RadarItem {
+    pub label: String,
+    pub url: String,
+    /// "auto" | "rss" | "web" | "github"
+    #[serde(default = "d_auto")]
+    pub kind: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]

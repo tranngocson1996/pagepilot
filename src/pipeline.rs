@@ -460,10 +460,26 @@ pub async fn generate(app: &App) -> Result<i64> {
     };
     let c = &cands[idx];
     let related: Vec<&Candidate> = related_idx.iter().map(|&i| &cands[i]).collect();
+    write_post(app, c, &angle, &related).await
+}
+
+/// Viết bài từ 1 link cụ thể (vd tin Radar), bỏ qua bước chọn đề
+pub async fn generate_from_url(app: &App, url: &str, title: &str, source: &str) -> Result<i64> {
+    let _guard = app.gen_lock.lock().await;
+    if !app.llm.available() {
+        bail!("Chưa có nhà cung cấp AI nào");
+    }
+    let c = Candidate { url: url.to_string(), title: title.to_string(), source: source.to_string(), summary: String::new() };
+    write_post(app, &c, "Góc nhìn hữu ích nhất cho độc giả của page", &[]).await
+}
+
+/// Đọc nguồn → viết ↔ chấm → ảnh → lưu bài nháp
+async fn write_post(app: &App, c: &Candidate, angle: &str, related: &[&Candidate]) -> Result<i64> {
+    let angle = angle.to_string();
     for x in std::iter::once(c).chain(related.iter().copied()) {
         app.db.mark_seen(&x.url, &x.title)?;
     }
-    let (notes, pages) = research(app, c, &related).await;
+    let (notes, pages) = research(app, c, related).await;
     let d = write_and_judge(app, &c.url, &angle, &notes, None, None).await?;
     let imgs = make_images(app, &d, &pages, &c.url).await?;
     let srcs: Vec<String> = std::iter::once(c).chain(related.iter().copied()).map(|x| x.url.clone()).collect();

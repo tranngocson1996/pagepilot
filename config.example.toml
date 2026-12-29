@@ -92,3 +92,28 @@ github_token = ""   # tuỳ chọn, giúp không bị GitHub giới hạn
 # [[llm]]
 # name = "Ollama"
 # base_url = "http://localhost:11434/v1"
+
+# Chăm khách: AI trả lời tin nhắn Messenger và bình luận trên Page từ file kiến thức.
+# Cần token page có quyền pages_messaging, pages_read_user_content, pages_manage_engagement.
+[assistant]
+enabled = false
+messages = true
+comments = true
+private_reply = false
+like_comments = true
+poll_seconds = 45
+knowledge_file = "knowledge.md"
+escalate_keywords = ["hoàn tiền", "khiếu nại", "lừa đảo", "bảo hành", "đổi trả", "luật sư", "tố cáo", "hủy đơn", "huỷ đơn"]
+holding_message = "Dạ shop đã nhận được tin nhắn, nhân viên sẽ phản hồi bạn sớm nhất nhé!"
+pause_hours_after_human = 6
+comment_days = 7
+
+# Radar: theo dõi RSS / trang web / GitHub, có gì mới báo Telegram.
+[radar]
+enabled = false
+interval_minutes = 30
+summarize = true
+# [[radar.items]]
+# label = "Đối thủ A"
+# url = "https://example.com/bang-gia"
+# kind = "auto"   # auto | rss | web | github

@@ -5,7 +5,7 @@
 use base64::Engine;
 use pagepilot::config::Config;
 use pagepilot::pipeline::App;
-use pagepilot::{daemon, facebook, image, pipeline, schedule, sources, telegram};
+use pagepilot::{assistant, daemon, facebook, image, pipeline, radar, schedule, sources, telegram};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -383,6 +383,71 @@ async fn source_preview(st: State<'_, St>, limit: usize) -> Result<Value, String
     Ok(Value::Array(all.into_iter().take(limit).map(|c| json!({"source": c.source, "title": c.title, "url": c.url, "summary": c.summary})).collect()))
 }
 
+// ---------------- Chăm khách ----------------
+
+#[tauri::command]
+async fn assistant_data(st: State<'_, St>) -> Result<Value, String> {
+    let app = st.app()?;
+    let mut v = assistant::summary_json(&app);
+    // quyền token còn thiếu cho phần chăm khách
+    if !app.cfg.facebook.page_id.is_empty() && !app.cfg.secrets.facebook_page_token.is_empty() {
+        let mut need: Vec<&str> = vec![];
+        need.extend(assistant::SCOPES_MESSAGES);
+        need.extend(assistant::SCOPES_COMMENTS);
+        v["missing"] = json!(app.fb.missing_of(&need).await);
+    }
+    Ok(v)
+}
+
+#[tauri::command]
+fn save_knowledge(st: State<St>, text: String) -> Result<(), String> {
+    let cfg = Config::load_or_default(&st.cfg_path()).map_err(err)?;
+    std::fs::write(st.data_dir.join(&cfg.assistant.knowledge_file), text).map_err(err)
+}
+
+#[tauri::command]
+async fn assistant_test(st: State<'_, St>, question: String, kind: String) -> Result<Value, String> {
+    let app = st.app()?;
+    job(&st, "Thử trợ lý", async move {
+        let ctx = if kind == "comment" { "BÀI ĐĂNG CỦA PAGE:\n(bài thử)".to_string() } else { "LỊCH SỬ GẦN ĐÂY:\n(chưa có)".to_string() };
+        let d = assistant::decide(&app, &kind, &ctx, &question).await.map_err(err)?;
+        Ok(serde_json::to_value(d).unwrap_or_default())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn answer_interaction(st: State<'_, St>, id: i64, text: Option<String>) -> Result<Value, String> {
+    let app = st.app()?;
+    job(&st, "Trả lời khách", async move { Ok(json!(assistant::answer_escalation(&app, id, text.as_deref()).await.map_err(err)?)) }).await
+}
+
+// ---------------- Radar ----------------
+
+#[tauri::command]
+fn radar_data(st: State<St>) -> Result<Value, String> {
+    let app = st.app()?;
+    Ok(json!({"hits": app.db.list_radar_hits(80)}))
+}
+
+#[tauri::command]
+async fn radar_check(st: State<'_, St>) -> Result<Value, String> {
+    let app = st.app()?;
+    job(&st, "Quét radar", async move { Ok(json!(radar::tick(&app).await.map_err(err)?)) }).await
+}
+
+#[tauri::command]
+async fn radar_write(st: State<'_, St>, id: i64) -> Result<Value, String> {
+    let app = st.app()?;
+    job(&st, "Viết bài từ radar", async move {
+        let (label, url, title) = app.db.radar_hit(id).ok_or("Không tìm thấy tin")?;
+        let r = pipeline::generate_from_url(&app, &url, &title, &label).await;
+        app.llm.release().await;
+        Ok(json!(r.map_err(err)?))
+    })
+    .await
+}
+
 #[tauri::command]
 fn start_daemon(st: State<St>) -> Result<(), String> {
     if st.running() {
@@ -480,7 +545,14 @@ fn main() {
             stop_daemon,
             cancel_task,
             logs,
-            clear_logs
+            clear_logs,
+            assistant_data,
+            save_knowledge,
+            assistant_test,
+            answer_interaction,
+            radar_data,
+            radar_check,
+            radar_write
         ])
         .setup(|app| {
             // Biểu tượng trên thanh menu (macOS) / khay hệ thống (Windows)

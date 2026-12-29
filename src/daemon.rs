@@ -20,6 +20,12 @@ pub async fn run(app: Arc<App>) -> Result<()> {
         .send_text(&format!("🚀 pagepilot đã chạy.\nLịch hôm nay: {}\nGõ /help để xem lệnh.", if today.is_empty() { "hết lượt" } else { &today }))
         .await;
     tokio::spawn(scheduler(app.clone()));
+    if app.cfg.assistant.enabled {
+        tokio::spawn(crate::assistant::run(app.clone()));
+    }
+    if app.cfg.radar.enabled && !app.cfg.radar.items.is_empty() {
+        tokio::spawn(crate::radar::run(app.clone()));
+    }
     bot_loop(app).await
 }
 
@@ -116,6 +122,29 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
                 app.tg.answer_callback(cb_id, if app.cfg.page.batch_mode { "Đã duyệt" } else { "Đang đăng…" }).await;
                 pipeline::approve(app, id).await?;
             }
+            "esc_ok" => {
+                app.tg.answer_callback(cb_id, "Đang gửi…").await;
+                let m = crate::assistant::answer_escalation(app, id, None).await?;
+                if let Some(mid) = cb["message"]["message_id"].as_i64() {
+                    app.tg.remove_buttons(mid).await;
+                }
+                app.tg.send_text(&format!("✅ {m}")).await?;
+            }
+            "esc_no" => {
+                app.tg.answer_callback(cb_id, "Đã bỏ qua").await;
+                app.db.set_interaction(id, "ignored", None);
+                if let Some(mid) = cb["message"]["message_id"].as_i64() {
+                    app.tg.remove_buttons(mid).await;
+                }
+            }
+            "rw" => {
+                app.tg.answer_callback(cb_id, "Đang viết bài…").await;
+                let (label, url, title) = app.db.radar_hit(id).ok_or_else(|| anyhow::anyhow!("Không tìm thấy tin radar #{id}"))?;
+                app.tg.send_text(&format!("✍️ Đang viết bài từ: {title}")).await?;
+                let res = pipeline::generate_from_url(app, &url, &title, &label).await;
+                app.llm.release().await;
+                pipeline::deliver(app, res?).await?;
+            }
             "now" => {
                 app.tg.answer_callback(cb_id, "Đang đăng…").await;
                 pipeline::publish(app, id).await?;
@@ -144,6 +173,14 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
     }
     let text = msg["text"].as_str().unwrap_or("").trim();
 
+    // Reply vào tin "Cần bạn trả lời" = câu trả lời gửi cho khách
+    if let Some(reply_id) = msg["reply_to_message"]["message_id"].as_i64() {
+        if let Some(iid) = app.db.interaction_by_tg(reply_id) {
+            let m = crate::assistant::answer_escalation(app, iid, Some(text)).await?;
+            app.tg.send_text(&format!("✅ {m}")).await?;
+            return Ok(());
+        }
+    }
     // Reply vào bài chờ duyệt = yêu cầu sửa
     if let Some(reply_id) = msg["reply_to_message"]["message_id"].as_i64() {
         if let Some(p) = app.db.post_by_tg_msg(reply_id)? {

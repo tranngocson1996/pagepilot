@@ -41,6 +41,8 @@ function go(page) {
   if (page === "posts") loadPosts();
   if (page === "settings") renderSettings();
   if (page === "log") pollLogs();
+  if (page === "care") renderCare();
+  if (page === "radar") renderRadar();
 }
 document.addEventListener("click", (e) => {
   const g = e.target.closest("[data-go]");
@@ -532,6 +534,162 @@ function bindFB() {
   $("#fb-pick") && ($("#fb-pick").onchange = (e) => usePage((UI.fb_pages || []).find((p) => p.id === e.target.value)));
   $("#fb-refresh") && ($("#fb-refresh").onclick = async () => { await call("fb_page_info", {}, "Đã làm mới"); renderSettings(); });
 }
+
+// ---------------- Chăm khách ----------------
+const KB_TEMPLATE = `# Giới thiệu
+(Shop/page bán gì, cho ai, điểm khác biệt)
+
+# Sản phẩm và giá
+- Tên sản phẩm 1: giá …, mô tả ngắn, quy cách
+- Tên sản phẩm 2: giá …
+
+# Giao hàng
+(Phí ship, thời gian giao từng khu vực, đơn vị vận chuyển)
+
+# Thanh toán
+(Chuyển khoản / COD / ví…)
+
+# Đổi trả, bảo hành
+(Điều kiện, thời hạn — khách hỏi phần này AI sẽ chuyển cho bạn)
+
+# Liên hệ, giờ làm việc
+(Hotline, Zalo, địa chỉ, giờ mở cửa)
+
+# Câu hỏi thường gặp
+- Hỏi: …  Đáp: …
+`;
+const CARE_STATUS = {
+  auto: ["AI đã trả lời", "ok"],
+  escalated: ["Chờ bạn trả lời", "warn"],
+  approved: ["Đã gửi câu AI", "ok"],
+  manual: ["Bạn đã trả lời", "info"],
+  skipped: ["Không cần trả lời", "neutral"],
+  ignored: ["Đã bỏ qua", "neutral"],
+};
+async function renderCare() {
+  const s = await invoke("get_settings");
+  CFG = s.config;
+  const A = CFG.assistant;
+  let data = { knowledge: "", interactions: [] };
+  try { data = await invoke("assistant_data"); } catch (e) { toast("Lỗi: " + e); }
+  const miss = data.missing || [];
+  const chk = (k, l, h) => `<div class="field"><label for="a-${k}">${l}</label><input type="checkbox" id="a-${k}" data-a="${k}" ${A[k] ? "checked" : ""}>${h ? `<div class="help">${h}</div>` : ""}</div>`;
+  const num = (k, l, h) => `<div class="field"><label for="a-${k}">${l}</label><input type="number" id="a-${k}" data-a="${k}" value="${A[k]}">${h ? `<div class="help">${h}</div>` : ""}</div>`;
+  $("#care").innerHTML = `
+    ${miss.length ? `<div class="card" style="border-color:var(--warning)"><b style="color:var(--warning)">⚠ Token Facebook còn thiếu quyền: ${esc(miss.join(", "))}</b>
+      <div class="muted" style="margin-top:6px">Vào Meta app → Use cases → thêm "Engage with customers on Messenger from Meta" và cấp các quyền trên, chuyển app sang Live, tạo lại user token có đủ quyền rồi bấm "Lấy danh sách page" trong Cài đặt.</div></div>` : ""}
+    <div class="card"><h3>Bật trợ lý</h3>
+      ${chk("enabled", "Bật chăm khách", "Chạy cùng nút Bắt đầu chạy. Đổi xong bấm Dừng rồi Bắt đầu chạy lại để áp dụng.")}
+      ${chk("messages", "Trả lời tin nhắn Messenger", "Chỉ trả lời trong 24 giờ kể từ tin khách gửi (quy định Meta).")}
+      ${chk("comments", "Trả lời bình luận dưới bài của Page")}
+      ${chk("private_reply", "Nhắn riêng khi khách hỏi giá dưới bình luận", "Facebook cho nhắn riêng 1 lần cho mỗi bình luận.")}
+      ${chk("like_comments", "Bấm thích bình luận đã trả lời")}
+      ${num("poll_seconds", "Kiểm tra tin mới mỗi (giây)", "Khoảng 30–60 giây là vừa.")}
+      ${num("pause_hours_after_human", "Bạn tự trả lời thì AI tạm ngừng ở cuộc đó (giờ)")}
+      ${num("comment_days", "Chỉ trả lời bình luận ở bài đăng trong (ngày)")}
+      <div class="field"><label for="a-kw">Luôn chuyển cho bạn khi có từ</label><input type="text" id="a-kw" value="${esc((A.escalate_keywords || []).join(", "))}"><div class="help">Cách nhau dấu phẩy.</div></div>
+      <div class="field"><label for="a-hold">Tin nhắn chờ khi chuyển cho bạn</label><input type="text" id="a-hold" value="${esc(A.holding_message)}" placeholder="Trống = không gửi"></div>
+    </div>
+    <div class="card"><div class="row between"><h3 style="margin:0">Kiến thức sản phẩm</h3>${data.knowledge.trim() ? "" : `<button class="btn" id="kb-tpl">Chèn mẫu</button>`}</div>
+      <div class="muted small" style="margin:6px 0 10px">AI chỉ trả lời dựa trên phần này: giá, sản phẩm, giao hàng, thanh toán, đổi trả, câu hỏi thường gặp. Không có ở đây thì AI chuyển cho bạn.</div>
+      <textarea id="kb" style="width:100%;min-height:280px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font:13px/1.5 inherit">${esc(data.knowledge)}</textarea>
+    </div>
+    <div class="card"><h3>Thử hỏi AI</h3>
+      <div class="row"><select id="t-kind" style="padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg)"><option value="message">Tin nhắn</option><option value="comment">Bình luận</option></select>
+      <input type="text" id="t-q" placeholder="Ví dụ: sản phẩm này giá bao nhiêu, ship về Hải Phòng mất mấy ngày?" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+      <button class="btn primary" id="t-go">Hỏi</button></div>
+      <div id="t-out" style="margin-top:10px"></div>
+    </div>
+    <div class="card"><h3>Lịch sử chăm khách</h3><div id="care-list"></div></div>`;
+  // ràng buộc cài đặt
+  $$("[data-a]").forEach((el) => el.addEventListener(el.type === "checkbox" ? "change" : "input", () => {
+    A[el.dataset.a] = el.type === "checkbox" ? el.checked : Number(el.value);
+    saveSoon();
+  }));
+  $("#a-kw").oninput = (e) => { A.escalate_keywords = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); saveSoon(); };
+  $("#a-hold").oninput = (e) => { A.holding_message = e.target.value; saveSoon(); };
+  let kbT;
+  $("#kb").oninput = () => { clearTimeout(kbT); kbT = setTimeout(() => invoke("save_knowledge", { text: $("#kb").value }), 600); };
+  $("#kb-tpl") && ($("#kb-tpl").onclick = () => { $("#kb").value = KB_TEMPLATE; $("#kb").oninput(); });
+  $("#t-go").onclick = async () => {
+    const q = $("#t-q").value.trim();
+    if (!q) return;
+    $("#t-out").innerHTML = `<div class="row"><div class="spin"></div>AI đang soạn…</div>`;
+    try {
+      const d = await invoke("assistant_test", { question: q, kind: $("#t-kind").value });
+      $("#t-out").innerHTML = `<div class="row" style="margin-bottom:6px">${d.confident && d.should_reply ? `<span class="tag ok"><span class="pip"></span>Sẽ tự trả lời</span>` : d.should_reply ? `<span class="tag warn"><span class="pip"></span>Sẽ chuyển cho bạn</span>` : `<span class="tag neutral"><span class="pip"></span>Không trả lời</span>`}<span class="muted small">${esc(d.intent)} · ${esc(d.reason)}</span></div>
+        <div class="card" style="margin:0;white-space:pre-wrap">${esc(d.reply || "(trống)")}</div>
+        ${d.private_message ? `<div class="muted small" style="margin-top:6px">Nhắn riêng: ${esc(d.private_message)}</div>` : ""}`;
+    } catch (e) { $("#t-out").innerHTML = `<span style="color:var(--brand-text)">Lỗi: ${esc(e)}</span>`; }
+    refresh();
+  };
+  renderCareList(data.interactions);
+}
+function renderCareList(rows) {
+  $("#care-list").innerHTML = !rows.length ? `<div class="muted">Chưa có lượt nào. Bật trợ lý rồi bấm Bắt đầu chạy ở Tổng quan.</div>` : rows.map((r) => {
+    const [l, c] = CARE_STATUS[r.status] || [r.status, "neutral"];
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
+      <div class="row"><span class="tag ${c}"><span class="pip"></span>${l}</span><b>${esc(r.who)}</b><span class="muted small">${r.kind === "comment" ? "bình luận" : "tin nhắn"} · ${esc(r.created)}</span></div>
+      <div style="margin:6px 0">«${esc(r.text)}»</div>
+      ${r.reply ? `<div class="muted">↳ ${esc(r.reply)}</div>` : ""}
+      ${r.status === "escalated" ? `<div class="row" style="margin-top:8px"><button class="btn" data-esc-ok="${r.id}" ${r.reply ? "" : "disabled"}>Gửi câu AI gợi ý</button><input type="text" data-esc-text="${r.id}" placeholder="Hoặc tự gõ câu trả lời…" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)"><button class="btn primary" data-esc-send="${r.id}">Gửi</button></div><div class="muted small">Lý do chuyển: ${esc(r.reason)}</div>` : ""}
+    </div>`;
+  }).join("");
+  $$("[data-esc-ok]").forEach((b) => (b.onclick = async () => { await call("answer_interaction", { id: Number(b.dataset.escOk), text: null }, (m) => m); renderCare(); }));
+  $$("[data-esc-send]").forEach((b) => (b.onclick = async () => {
+    const t = $(`[data-esc-text="${b.dataset.escSend}"]`).value.trim();
+    if (!t) return toast("Gõ câu trả lời trước");
+    await call("answer_interaction", { id: Number(b.dataset.escSend), text: t }, (m) => m);
+    renderCare();
+  }));
+}
+
+// ---------------- Radar ----------------
+async function renderRadar() {
+  const s = await invoke("get_settings");
+  CFG = s.config;
+  const R = CFG.radar;
+  const data = await invoke("radar_data");
+  $("#radar").innerHTML = `
+    <div class="card"><h3>Nguồn theo dõi</h3>
+      <div class="field"><label for="r-on">Bật radar</label><input type="checkbox" id="r-on" ${R.enabled ? "checked" : ""}><div class="help">Chạy cùng nút Bắt đầu chạy. Đổi xong bấm Dừng rồi Bắt đầu chạy lại để áp dụng.</div></div>
+      <div class="field"><label for="r-int">Kiểm tra mỗi (phút)</label><input type="number" id="r-int" value="${R.interval_minutes}" min="5"></div>
+      <div class="field"><label for="r-sum">AI tóm tắt thay đổi của trang web</label><input type="checkbox" id="r-sum" ${R.summarize ? "checked" : ""}></div>
+      <div id="r-items" style="margin-top:8px"></div>
+      <button class="btn" id="r-add" style="margin-top:8px">+ Thêm nguồn</button>
+      <div class="help" style="margin-top:8px">Dán link: RSS (…/feed), trang web (trang giá, trang sản phẩm của đối thủ), repo GitHub (báo bản phát hành mới) hoặc tài khoản GitHub (báo repo mới). Lần đầu chỉ ghi nhận, từ lần sau mới báo cái mới.</div>
+    </div>
+    <div class="card"><h3>Tin radar gần đây</h3><div id="r-hits"></div></div>`;
+  const items = () => {
+    $("#r-items").innerHTML = R.items.map((it, i) => `<div class="row" style="margin-bottom:6px">
+      <input type="text" data-ri="${i}" data-f="label" value="${esc(it.label)}" placeholder="Tên (vd Đối thủ A)" style="width:180px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+      <input type="text" data-ri="${i}" data-f="url" value="${esc(it.url)}" placeholder="https://…" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+      <select data-ri="${i}" data-f="kind" style="padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">${[["auto", "Tự nhận"], ["rss", "RSS"], ["web", "Trang web"], ["github", "GitHub"]].map(([v, l]) => `<option value="${v}" ${it.kind === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <button class="btn danger" data-rdel="${i}" aria-label="Xoá nguồn">✕</button></div>`).join("") || `<div class="muted">Chưa có nguồn nào.</div>`;
+    $$("[data-ri]").forEach((el) => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => { R.items[Number(el.dataset.ri)][el.dataset.f] = el.value; saveSoon(); }));
+    $$("[data-rdel]").forEach((b) => (b.onclick = () => { R.items.splice(Number(b.dataset.rdel), 1); saveSoon(); items(); }));
+  };
+  items();
+  $("#r-add").onclick = () => { R.items.push({ label: "", url: "", kind: "auto" }); items(); };
+  $("#r-on").onchange = (e) => { R.enabled = e.target.checked; saveSoon(); };
+  $("#r-int").oninput = (e) => { R.interval_minutes = Number(e.target.value) || 30; saveSoon(); };
+  $("#r-sum").onchange = (e) => { R.summarize = e.target.checked; saveSoon(); };
+  $("#r-hits").innerHTML = !data.hits.length ? `<div class="muted">Chưa có tin nào.</div>` : data.hits.map((h) => `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
+      <div class="row"><span class="tag info"><span class="pip"></span>${esc(h.label)}</span><span class="muted small">${esc(h.created)}</span><span style="flex:1"></span><button class="btn" data-rw="${h.id}" data-needs-idle>Viết bài từ tin này</button></div>
+      <div style="margin:6px 0"><b>${esc(h.title)}</b></div>
+      ${h.summary ? `<div class="muted" style="white-space:pre-wrap">${esc(h.summary)}</div>` : ""}
+      <a href="#" data-url="${esc(h.url)}" class="small">${esc(h.url)}</a></div>`).join("");
+  $$("[data-rw]").forEach((b) => (b.onclick = async () => {
+    const id = await call("radar_write", { id: Number(b.dataset.rw) }, "Đã viết bài nháp");
+    selectedPost = id; go("posts");
+  }));
+  $$("#r-hits [data-url]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); T.opener.openUrl(a.dataset.url); }));
+}
+$("#radar-now").onclick = async () => {
+  await call("save_settings", { config: CFG });
+  const n = await call("radar_check", {}, (n) => (n ? `Có ${n} tin mới` : "Chưa có gì mới (lần đầu chỉ ghi nhận hiện trạng)"));
+  renderRadar();
+};
 
 // ---------------- Cập nhật ----------------
 let pendingUpdate = null;

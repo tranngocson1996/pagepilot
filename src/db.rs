@@ -49,6 +49,14 @@ impl Db {
         let _ = c.execute("ALTER TABLE posts ADD COLUMN sources TEXT", []);
         let _ = c.execute("ALTER TABLE posts ADD COLUMN llm TEXT", []);
         let _ = c.execute("ALTER TABLE posts ADD COLUMN approved_at TEXT", []);
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS seen_ids(kind TEXT, id TEXT, at TEXT, PRIMARY KEY(kind, id));
+             CREATE TABLE IF NOT EXISTS interactions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, kind TEXT, target TEXT,
+                who TEXT, text TEXT, reply TEXT, status TEXT, reason TEXT, tg_msg_id INTEGER, context TEXT);
+             CREATE TABLE IF NOT EXISTS radar_hits(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, label TEXT, url TEXT, title TEXT, summary TEXT, tg_msg_id INTEGER);",
+        )?;
         Ok(Self(Mutex::new(c)))
     }
 
@@ -234,6 +242,95 @@ impl Db {
                 }))
             },
         )?)
+    }
+
+    // ---------- đánh dấu đã xử lý (tin nhắn, bình luận, mục radar…) ----------
+    pub fn seen_id(&self, kind: &str, id: &str) -> bool {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT 1 FROM seen_ids WHERE kind=?1 AND id=?2", [kind, id], |_| Ok(())).optional().ok().flatten().is_some()
+    }
+
+    pub fn mark_id(&self, kind: &str, id: &str) {
+        let c = self.0.lock().unwrap();
+        let _ = c.execute("INSERT OR IGNORE INTO seen_ids(kind,id,at) VALUES(?1,?2,?3)", params![kind, id, now()]);
+    }
+
+    // ---------- lịch sử chăm khách ----------
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_interaction(&self, kind: &str, target: &str, who: &str, text: &str, reply: &str, status: &str, reason: &str, context: &str) -> i64 {
+        let c = self.0.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO interactions(created_at,kind,target,who,text,reply,status,reason,context) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![now(), kind, target, who, text, reply, status, reason, context],
+        );
+        c.last_insert_rowid()
+    }
+
+    pub fn set_interaction(&self, id: i64, status: &str, reply: Option<&str>) {
+        let c = self.0.lock().unwrap();
+        let _ = match reply {
+            Some(r) => c.execute("UPDATE interactions SET status=?2, reply=?3 WHERE id=?1", params![id, status, r]),
+            None => c.execute("UPDATE interactions SET status=?2 WHERE id=?1", params![id, status]),
+        };
+    }
+
+    pub fn set_interaction_tg(&self, id: i64, tg: i64) {
+        let c = self.0.lock().unwrap();
+        let _ = c.execute("UPDATE interactions SET tg_msg_id=?2 WHERE id=?1", params![id, tg]);
+    }
+
+    /// (id, kind, target, text, reply, status)
+    pub fn interaction(&self, id: i64) -> Option<(i64, String, String, String, String, String)> {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT id,COALESCE(kind,''),COALESCE(target,''),COALESCE(text,''),COALESCE(reply,''),COALESCE(status,'') FROM interactions WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn interaction_by_tg(&self, tg: i64) -> Option<i64> {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT id FROM interactions WHERE tg_msg_id=?1", [tg], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    pub fn list_interactions(&self, limit: i64) -> Vec<serde_json::Value> {
+        let c = self.0.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT id,COALESCE(created_at,''),COALESCE(kind,''),COALESCE(who,''),COALESCE(text,''),COALESCE(reply,''),COALESCE(status,''),COALESCE(reason,'') FROM interactions ORDER BY id DESC LIMIT ?1") else { return vec![] };
+        st.query_map([limit], |r| {
+            Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "created": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
+                "who": r.get::<_, String>(3)?, "text": r.get::<_, String>(4)?, "reply": r.get::<_, String>(5)?,
+                "status": r.get::<_, String>(6)?, "reason": r.get::<_, String>(7)?}))
+        })
+        .map(|it| it.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
+    }
+
+    // ---------- radar ----------
+    pub fn add_radar_hit(&self, label: &str, url: &str, title: &str, summary: &str) -> i64 {
+        let c = self.0.lock().unwrap();
+        let _ = c.execute(
+            "INSERT INTO radar_hits(created_at,label,url,title,summary) VALUES(?1,?2,?3,?4,?5)",
+            params![now(), label, url, title, summary],
+        );
+        c.last_insert_rowid()
+    }
+
+    pub fn radar_hit(&self, id: i64) -> Option<(String, String, String)> {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT label,url,title FROM radar_hits WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten()
+    }
+
+    pub fn list_radar_hits(&self, limit: i64) -> Vec<serde_json::Value> {
+        let c = self.0.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT id,COALESCE(created_at,''),COALESCE(label,''),COALESCE(url,''),COALESCE(title,''),COALESCE(summary,'') FROM radar_hits ORDER BY id DESC LIMIT ?1") else { return vec![] };
+        st.query_map([limit], |r| {
+            Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "created": r.get::<_, String>(1)?, "label": r.get::<_, String>(2)?,
+                "url": r.get::<_, String>(3)?, "title": r.get::<_, String>(4)?, "summary": r.get::<_, String>(5)?}))
+        })
+        .map(|it| it.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
     }
 
     pub fn stats(&self) -> (i64, i64, i64) {

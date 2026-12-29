@@ -12,6 +12,8 @@
     <button data-go="overview" class="active"><span class="ico" aria-hidden="true">▦</span>Tổng quan</button>
     <button data-go="posts"><span class="ico" aria-hidden="true">☰</span>Bài viết</button>
     <button data-go="preview"><span class="ico" aria-hidden="true">✎</span>Bài thử</button>
+    <button data-go="care"><span class="ico" aria-hidden="true">✉</span>Chăm khách</button>
+    <button data-go="radar"><span class="ico" aria-hidden="true">◎</span>Radar</button>
     <button data-go="log"><span class="ico" aria-hidden="true">≡</span>Nhật ký</button>
     <button data-go="settings"><span class="ico" aria-hidden="true">⚙</span>Cài đặt</button>
     <div class="spacer"></div>
@@ -77,6 +79,23 @@
         <div class="row"><button class="btn" id="pv-img">Ảnh tự tạo mẫu</button><button class="btn primary" id="pv-dry">Tạo bài thử</button></div>
       </div>
       <div id="pv-out"><div class="card muted">Bấm "Tạo bài thử" để AI viết 1 bài. Thường mất 1–3 phút.</div></div>
+    </section>
+
+    <!-- Chăm khách -->
+    <section class="page" id="p-care">
+      <div class="head">
+        <div><h1>Chăm khách</h1><div class="sub">AI trả lời tin nhắn Messenger và bình luận trên Page dựa trên kiến thức bạn nạp. Không chắc thì chuyển cho bạn qua Telegram.</div></div>
+      </div>
+      <div id="care"></div>
+    </section>
+
+    <!-- Radar -->
+    <section class="page" id="p-radar">
+      <div class="head">
+        <div><h1>Radar</h1><div class="sub">Theo dõi RSS, trang web, GitHub của đối thủ hoặc chủ đề bạn quan tâm. Có gì mới là báo Telegram.</div></div>
+        <div class="row"><button class="btn primary" id="radar-now">Quét ngay</button></div>
+      </div>
+      <div id="radar"></div>
     </section>
 
     <!-- Nhật ký -->

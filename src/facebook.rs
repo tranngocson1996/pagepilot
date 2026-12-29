@@ -95,6 +95,119 @@ impl Fb {
         }))
     }
 
+    pub fn page_id(&self) -> &str {
+        &self.page_id
+    }
+
+    async fn get_json(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let mut q: Vec<(&str, &str)> = query.to_vec();
+        q.push(("access_token", self.token.as_str()));
+        let v: Value = self.http.get(format!("{}/{}", self.base, path)).query(&q).send().await?.json().await?;
+        Self::check(&v)?;
+        Ok(v)
+    }
+
+    async fn post_json(&self, path: &str, body: Value) -> Result<Value> {
+        let v: Value = self
+            .http
+            .post(format!("{}/{}", self.base, path))
+            .query(&[("access_token", self.token.as_str())])
+            .json(&body)
+            .send()
+            .await?
+            .json()
+            .await?;
+        Self::check(&v)?;
+        Ok(v)
+    }
+
+    // ---------------- Messenger (cần quyền pages_messaging) ----------------
+
+    /// Các cuộc trò chuyện mới cập nhật, kèm vài tin nhắn gần nhất
+    pub async fn conversations(&self) -> Result<Vec<Value>> {
+        let v = self
+            .get_json(
+                &format!("{}/conversations", self.page_id),
+                &[("platform", "messenger"), ("fields", "id,updated_time,participants,messages.limit(6){id,message,from,created_time}"), ("limit", "15")],
+            )
+            .await?;
+        Ok(v["data"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Gửi tin nhắn trả lời (trong 24 giờ kể từ tin khách gửi) → message_id
+    pub async fn send_message(&self, psid: &str, text: &str) -> Result<String> {
+        let v = self
+            .post_json(
+                &format!("{}/messages", self.page_id),
+                serde_json::json!({"recipient": {"id": psid}, "messaging_type": "RESPONSE", "message": {"text": text}}),
+            )
+            .await?;
+        Ok(v["message_id"].as_str().unwrap_or("").to_string())
+    }
+
+    // ---------------- Bình luận (pages_read_user_content, pages_manage_engagement) ----------------
+
+    /// Bài đăng gần đây của Page (id, created_time, message)
+    pub async fn recent_posts(&self, limit: usize) -> Result<Vec<Value>> {
+        let lim = limit.to_string();
+        let v = self.get_json(&format!("{}/posts", self.page_id), &[("fields", "id,created_time,message"), ("limit", lim.as_str())]).await?;
+        Ok(v["data"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Bình luận cấp 1 mới nhất của 1 bài
+    pub async fn comments(&self, post_id: &str) -> Result<Vec<Value>> {
+        let v = self
+            .get_json(
+                &format!("{post_id}/comments"),
+                &[("fields", "id,message,from,created_time,can_reply_privately"), ("filter", "toplevel"), ("order", "reverse_chronological"), ("limit", "25")],
+            )
+            .await?;
+        Ok(v["data"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Các trả lời trong 1 bình luận (để biết Page đã trả lời chưa)
+    pub async fn replies(&self, comment_id: &str) -> Result<Vec<Value>> {
+        let v = self.get_json(&format!("{comment_id}/comments"), &[("fields", "id,from,created_time"), ("limit", "25")]).await?;
+        Ok(v["data"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub async fn reply_comment(&self, comment_id: &str, text: &str) -> Result<String> {
+        let v = self.post_json(&format!("{comment_id}/comments"), serde_json::json!({"message": text})).await?;
+        Ok(v["id"].as_str().unwrap_or("").to_string())
+    }
+
+    /// Nhắn riêng cho người bình luận (Facebook cho phép 1 lần / bình luận, trong 7 ngày)
+    pub async fn private_reply(&self, comment_id: &str, text: &str) -> Result<()> {
+        self.post_json(&format!("{}/messages", self.page_id), serde_json::json!({"recipient": {"comment_id": comment_id}, "message": {"text": text}}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn like(&self, object_id: &str) -> Result<()> {
+        self.post_json(&format!("{object_id}/likes"), serde_json::json!({})).await?;
+        Ok(())
+    }
+
+    /// Quyền còn thiếu trong token so với danh sách cần
+    pub async fn missing_of(&self, required: &[&str]) -> Vec<String> {
+        let v: Value = match self
+            .http
+            .get(format!("{}/debug_token", self.base))
+            .query(&[("input_token", self.token.as_str()), ("access_token", self.token.as_str())])
+            .send()
+            .await
+        {
+            Ok(r) => r.json().await.unwrap_or(Value::Null),
+            Err(_) => return vec![],
+        };
+        let scopes: Vec<String> =
+            v["data"]["scopes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        if scopes.is_empty() {
+            return vec![];
+        }
+        required.iter().filter(|r| !scopes.iter().any(|s| s == *r)).map(|r| r.to_string()).collect()
+    }
+
     /// Quyền bắt buộc còn thiếu trong token (đọc qua debug_token)
     pub async fn missing_scopes(&self) -> Vec<String> {
         const REQUIRED: [&str; 3] = ["pages_show_list", "pages_manage_posts", "pages_read_engagement"];

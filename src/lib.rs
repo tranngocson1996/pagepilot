@@ -1,4 +1,5 @@
 //! PagePilot: tự động vận hành Facebook Page bằng AI. Thư viện dùng chung cho CLI và app desktop.
+pub mod assistant;
 pub mod claude;
 pub mod config;
 pub mod daemon;
@@ -8,6 +9,7 @@ pub mod image;
 pub mod llm;
 pub mod media;
 pub mod pipeline;
+pub mod radar;
 pub mod schedule;
 pub mod sources;
 pub mod telegram;
