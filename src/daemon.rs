@@ -143,7 +143,14 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
                 app.tg.send_text(&format!("✍️ Đang viết bài từ: {title}")).await?;
                 let res = pipeline::generate_from_url(app, &url, &title, &label).await;
                 app.llm.release().await;
-                pipeline::deliver(app, res?).await?;
+                let pid = res?;
+                let score = app.db.get_post(pid)?.map(|p| p.score).unwrap_or(0);
+                if score < app.cfg.page.min_score {
+                    app.db.set_status(pid, "low")?;
+                    app.tg.send_text(&format!("🗑 Bài #{pid} chỉ {score} điểm (< {}), không gửi duyệt. Xem trong app nếu muốn.", app.cfg.page.min_score)).await?;
+                } else {
+                    pipeline::deliver(app, pid).await?;
+                }
             }
             "now" => {
                 app.tg.answer_callback(cb_id, "Đang đăng…").await;

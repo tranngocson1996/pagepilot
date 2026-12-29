@@ -529,6 +529,11 @@ async fn rewrite_inner(app: &App, p: &crate::db::Post, feedback: &str) -> Result
 /// Tự đăng / vào hàng chờ (chế độ auto) hoặc gửi Telegram chờ duyệt
 pub async fn deliver(app: &App, id: i64) -> Result<()> {
     let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
+    if p.score < app.cfg.page.min_score {
+        app.db.set_status(id, "low")?;
+        tracing::info!("Bài #{id} chỉ {} điểm (< {}), giữ trong app, không gửi duyệt", p.score, app.cfg.page.min_score);
+        return Ok(());
+    }
     if app.auto_mode() {
         if p.score >= app.cfg.page.min_score {
             if app.cfg.page.batch_mode {
@@ -538,7 +543,6 @@ pub async fn deliver(app: &App, id: i64) -> Result<()> {
             }
             return publish(app, id).await;
         }
-        return send_for_approval(app, id, Some("⚠️ Chế độ tự động nhưng bài chưa đủ điểm, cần bạn duyệt tay.")).await;
     }
     send_for_approval(app, id, None).await
 }
@@ -624,8 +628,12 @@ pub async fn publish_next(app: &App) -> Result<()> {
         return Ok(());
     }
     tracing::info!("Hàng chờ trống, viết bài ngay cho lượt này");
-    let id = generate(app).await?;
+    let res = generate_passing(app, 3).await;
     app.llm.release().await;
+    let Some(id) = res? else {
+        let _ = app.tg.send_text(&format!("⏰ Lượt này bỏ trống: viết 3 bài đều dưới {} điểm.", app.cfg.page.min_score)).await;
+        return Ok(());
+    };
     deliver(app, id).await?;
     // chế độ tự động: bài vừa vào hàng chờ thì đăng luôn cho đúng lượt
     if let Some((qid, _)) = app.db.queue().first().cloned() {
@@ -634,6 +642,31 @@ pub async fn publish_next(app: &App) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Viết bài, chưa đạt điểm thì đổi đề viết lại (tối đa `tries` lần). Trả về id bài đạt, hoặc None.
+pub async fn generate_passing(app: &App, tries: usize) -> Result<Option<i64>> {
+    let mut last_err = None;
+    for t in 1..=tries.max(1) {
+        match generate(app).await {
+            Ok(id) => {
+                let score = app.db.get_post(id)?.map(|p| p.score).unwrap_or(0);
+                if score >= app.cfg.page.min_score {
+                    return Ok(Some(id));
+                }
+                app.db.set_status(id, "low")?;
+                tracing::info!("Bài #{id} chỉ {score} điểm, đổi đề viết bài khác ({t}/{tries})");
+            }
+            Err(e) => {
+                tracing::error!("Lỗi viết bài: {e:#}");
+                last_err = Some(e);
+            }
+        }
+    }
+    match last_err {
+        Some(e) => Err(e),
+        None => Ok(None),
+    }
 }
 
 /// Viết lô cho ngày hôm sau: đủ số bài theo cài đặt (trừ bài chưa đăng còn tồn), rồi nhả RAM model local
@@ -646,26 +679,41 @@ pub async fn run_batch(app: &App, force_count: Option<usize>) -> Result<usize> {
     let _ = app.tg.send_text(&format!("✍️ Bắt đầu viết lô {want} bài cho lịch sắp tới…")).await;
     let started = std::time::Instant::now();
     let mut made = 0;
+    let mut low = 0;
     let mut errors = vec![];
-    for i in 1..=want {
-        tracing::info!("Lô: bài {i}/{want}");
+    // bài chưa đạt điểm thì đổi đề viết bài khác, tối đa gấp đôi số bài cần
+    let max_attempts = want * 2;
+    let mut attempt = 0;
+    while made < want && attempt < max_attempts {
+        attempt += 1;
+        tracing::info!("Lô: bài {}/{want} (lượt viết {attempt}/{max_attempts})", made + 1);
         match generate(app).await {
             Ok(id) => {
+                let score = app.db.get_post(id)?.map(|p| p.score).unwrap_or(0);
+                if score < app.cfg.page.min_score {
+                    low += 1;
+                    app.db.set_status(id, "low")?;
+                    tracing::info!("Lô: bài #{id} chỉ {score} điểm, bỏ qua, viết bài khác");
+                    continue;
+                }
                 made += 1;
                 if let Err(e) = deliver(app, id).await {
                     errors.push(format!("bài #{id}: {e:#}"));
                 }
             }
             Err(e) => {
-                tracing::error!("Lô: lỗi bài {i}: {e:#}");
-                errors.push(format!("bài {i}: {e:#}"));
+                tracing::error!("Lô: lỗi lượt {attempt}: {e:#}");
+                errors.push(format!("lượt {attempt}: {e:#}"));
             }
         }
     }
     app.llm.release().await;
     let mins = started.elapsed().as_secs_f32() / 60.0;
     let slots = schedule::upcoming(&app.db, &app.cfg.page).iter().map(|(d, t)| format!("{t} {d}")).take(want + 3).collect::<Vec<_>>().join(", ");
-    let mut msg = format!("📦 Xong lô: {made}/{want} bài trong {mins:.1} phút.\n🗓 Khung giờ đăng: {slots}");
+    let mut msg = format!("📦 Xong lô: {made}/{want} bài đạt điểm trong {mins:.1} phút.\n🗓 Khung giờ đăng: {slots}");
+    if low > 0 {
+        msg += &format!("\n🗑 {low} bài dưới {} điểm không gửi (vẫn xem được trong app, mục Bài viết).", app.cfg.page.min_score);
+    }
     if !errors.is_empty() {
         msg += &format!("\n⚠️ Lỗi: {}", truncate(&errors.join("; "), 600));
     }
@@ -677,7 +725,7 @@ pub async fn run_batch(app: &App, force_count: Option<usize>) -> Result<usize> {
 pub async fn publish(app: &App, id: i64) -> Result<()> {
     let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
     let from = p.status.as_str();
-    if !matches!(from, "draft" | "pending" | "approved") || !app.db.transition(id, from, "publishing")? {
+    if !matches!(from, "draft" | "pending" | "approved" | "low") || !app.db.transition(id, from, "publishing")? {
         bail!("Bài #{id} đang ở trạng thái '{}', không đăng được", p.status);
     }
     if let Some(m) = p.tg_msg_id {
@@ -699,9 +747,15 @@ pub async fn publish(app: &App, id: i64) -> Result<()> {
 }
 
 pub async fn run_once(app: &App) -> Result<()> {
-    let res = generate(app).await;
+    let res = generate_passing(app, 3).await;
     app.llm.release().await;
-    deliver(app, res?).await
+    match res? {
+        Some(id) => deliver(app, id).await,
+        None => {
+            let _ = app.tg.send_text(&format!("⏰ Lượt này bỏ trống: viết 3 bài đều dưới {} điểm.", app.cfg.page.min_score)).await;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

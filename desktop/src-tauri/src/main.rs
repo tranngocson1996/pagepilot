@@ -204,7 +204,7 @@ fn posts(st: State<St>, filter: String) -> Result<Value, String> {
     let app = st.app()?;
     let rows = app.db.list_posts(200).map_err(err)?;
     let keep = |s: &str| match filter.as_str() {
-        "unpublished" => matches!(s, "draft" | "pending" | "approved"),
+        "unpublished" => matches!(s, "draft" | "pending" | "approved" | "low"),
         "published" => s == "published",
         _ => true,
     };
@@ -253,7 +253,8 @@ async fn post_action(st: State<'_, St>, id: i64, action: String) -> Result<Value
             _ => {
                 let ok = app.db.transition(id, "pending", "rejected").map_err(err)?
                     || app.db.transition(id, "draft", "rejected").map_err(err)?
-                    || app.db.transition(id, "approved", "rejected").map_err(err)?;
+                    || app.db.transition(id, "approved", "rejected").map_err(err)?
+                    || app.db.transition(id, "low", "rejected").map_err(err)?;
                 if !ok {
                     return Err("Bài này không bỏ được".into());
                 }

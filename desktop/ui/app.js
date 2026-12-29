@@ -58,6 +58,7 @@ const STATUS_LABEL = {
   rewriting: ["Đang viết lại", "warn"],
   publishing: ["Đang đăng", "info"],
   rejected: ["Đã bỏ", "neutral"],
+  low: ["Chưa đạt điểm", "neutral"],
   draft: ["Nháp", "neutral"],
 };
 const tag = (status) => {
@@ -180,7 +181,7 @@ function feedCard(d) {
 }
 
 function renderDetail(el, d) {
-  const editable = d.status === "draft" || d.status === "pending";
+  const editable = d.status === "draft" || d.status === "pending" || d.status === "low";
   const queued = d.status === "approved";
   const canPost = hasFB() && !UI.fb?.issue;
   el.innerHTML = `
