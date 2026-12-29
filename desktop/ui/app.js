@@ -186,7 +186,7 @@ function renderDetail(el, d) {
   const canPost = hasFB() && !UI.fb?.issue;
   el.innerHTML = `
     <h2 style="margin:0 0 8px;font-size:20px">${esc(d.title)}</h2>
-    <div class="row">${tag(d.status)}<span class="tag ${d.score >= CFG.page.min_score ? "ok" : "warn"}">★ ${d.score}/100</span></div>
+    <div class="row">${tag(d.status)}<span class="tag ${d.score >= CFG.page.min_score ? "ok" : "warn"}">★ ${d.score}/100</span>${d.score_log && d.score_log.includes("→") ? `<span class="muted small">Viết lại theo góp ý: ${esc(d.score_log)}</span>` : ""}</div>
     <div class="muted small" style="margin:6px 0 14px">#${d.id} · tạo lúc ${esc(d.created)}${d.llm ? " · viết bởi " + esc(d.llm) : ""}</div>
     ${queued ? `<div class="row" style="margin-bottom:10px"><b style="color:var(--success)">${d.slot ? "Sẽ đăng lúc " + esc(d.slot) : "Đang trong hàng chờ đăng"}</b><button class="btn" data-act="publish" data-needs-idle ${canPost ? "" : "disabled"}>Đăng ngay</button><button class="btn danger" data-act="reject" data-needs-idle>Bỏ khỏi hàng chờ</button></div>` : ""}
     ${editable ? `<div class="row" style="margin-bottom:8px">

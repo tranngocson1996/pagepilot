@@ -147,7 +147,7 @@ async fn handle_update(app: &Arc<App>, u: &Value) -> Result<()> {
                 let score = app.db.get_post(pid)?.map(|p| p.score).unwrap_or(0);
                 if score < app.cfg.page.min_score {
                     app.db.set_status(pid, "low")?;
-                    app.tg.send_text(&format!("🗑 Bài #{pid} chỉ {score} điểm (< {}), không gửi duyệt. Xem trong app nếu muốn.", app.cfg.page.min_score)).await?;
+                    app.tg.send_text(&format!("🔁 Bài #{pid} viết lại {} vòng vẫn chỉ {score} điểm ({}), chưa đạt {} nên không gửi duyệt. Xem trong app nếu muốn.", app.cfg.page.max_rounds, app.db.score_log(pid), app.cfg.page.min_score)).await?;
                 } else {
                     pipeline::deliver(app, pid).await?;
                 }

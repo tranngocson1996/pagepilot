@@ -49,6 +49,7 @@ impl Db {
         let _ = c.execute("ALTER TABLE posts ADD COLUMN sources TEXT", []);
         let _ = c.execute("ALTER TABLE posts ADD COLUMN llm TEXT", []);
         let _ = c.execute("ALTER TABLE posts ADD COLUMN approved_at TEXT", []);
+        let _ = c.execute("ALTER TABLE posts ADD COLUMN score_log TEXT", []);
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS seen_ids(kind TEXT, id TEXT, at TEXT, PRIMARY KEY(kind, id));
              CREATE TABLE IF NOT EXISTS interactions(
@@ -230,7 +231,7 @@ impl Db {
     pub fn post_json(&self, id: i64) -> Result<serde_json::Value> {
         let c = self.0.lock().unwrap();
         Ok(c.query_row(
-            "SELECT id, source_title, score, status, created_at, body, COALESCE(sources, source_url), COALESCE(llm,''), COALESCE(rounds,0), COALESCE(fb_id,''), COALESCE(published_at,'') FROM posts WHERE id=?1",
+            "SELECT id, source_title, score, status, created_at, body, COALESCE(sources, source_url), COALESCE(llm,''), COALESCE(rounds,0), COALESCE(fb_id,''), COALESCE(published_at,''), COALESCE(score_log,'') FROM posts WHERE id=?1",
             [id],
             |r| {
                 Ok(serde_json::json!({
@@ -239,6 +240,7 @@ impl Db {
                     "sources": r.get::<_, String>(6)?.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
                     "llm": r.get::<_, String>(7)?, "rounds": r.get::<_, i64>(8)?, "fb_id": r.get::<_, String>(9)?,
                     "published_at": r.get::<_, String>(10)?,
+                    "score_log": r.get::<_, String>(11)?,
                 }))
             },
         )?)
@@ -329,6 +331,14 @@ impl Db {
         .optional()
         .ok()
         .flatten()
+    }
+
+    pub fn set_score_log(&self, id: i64, log: &str) {
+        let _ = self.0.lock().unwrap().execute("UPDATE posts SET score_log=?2 WHERE id=?1", params![id, log]);
+    }
+
+    pub fn score_log(&self, id: i64) -> String {
+        self.0.lock().unwrap().query_row("SELECT COALESCE(score_log,'') FROM posts WHERE id=?1", [id], |r| r.get(0)).unwrap_or_default()
     }
 
     /// (nội dung, ghi chú nguồn, link nguồn) theo id bài trong app

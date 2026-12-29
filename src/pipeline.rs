@@ -36,6 +36,14 @@ struct Draft {
     score: i64,
     rounds: u32,
     fixes: String,
+    /// điểm từng vòng, vd [68, 76, 84]
+    history: Vec<i64>,
+}
+
+impl Draft {
+    fn score_log(&self) -> String {
+        self.history.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" → ")
+    }
 }
 
 impl App {
@@ -244,6 +252,7 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
     });
 
     let mut best: Option<Draft> = None;
+    let mut history: Vec<i64> = vec![];
     let mut prev: Option<String> = prev_post.map(String::from);
     let mut feedback: Option<String> = human_feedback.map(|f| format!("Yêu cầu của chủ page (ưu tiên cao nhất): {f}"));
 
@@ -296,6 +305,7 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
             .context("Bước chấm điểm lỗi")?;
         let score = j["score"].as_i64().unwrap_or(0).clamp(0, 100);
         let fixes = j["fixes"].as_str().unwrap_or("").to_string();
+        history.push(score);
         tracing::info!("Vòng {round}: {score}/100 (viết: {provider}, chấm: {judge_by})");
 
         let d = Draft {
@@ -306,6 +316,7 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
             score,
             rounds: round,
             fixes: fixes.clone(),
+            history: vec![],
         };
         let pass = score >= p.min_score;
         if best.as_ref().map_or(true, |b| d.score > b.score) {
@@ -316,10 +327,19 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
         if pass {
             break;
         }
-        prev = Some(post);
-        feedback = Some(fixes);
+        // chưa đạt → viết lại từ bản tốt nhất tới giờ, theo góp ý của bên chấm cho bản đó
+        if let Some(b) = &best {
+            tracing::info!("Chưa đạt {} điểm → viết lại (vòng {}/{})", p.min_score, round + 1, p.max_rounds.max(1));
+            prev = Some(b.post.clone());
+            feedback = Some(match human_feedback {
+                Some(h) => format!("Yêu cầu của chủ page (ưu tiên cao nhất): {h}\n\nGóp ý của người chấm: {}", b.fixes),
+                None => b.fixes.clone(),
+            });
+        }
     }
-    best.ok_or_else(|| anyhow::anyhow!("Không viết được bài"))
+    let mut d = best.ok_or_else(|| anyhow::anyhow!("Không viết được bài"))?;
+    d.history = history;
+    Ok(d)
 }
 
 /// Xoá hashtag (#AI, #VănPhòng…) khi page không dùng hashtag — model miễn phí hay quên lời dặn
@@ -404,6 +424,7 @@ pub async fn reimage(app: &App, id: i64) -> Result<usize> {
         score: p.score,
         rounds: 0,
         fixes: String::new(),
+        history: vec![],
     };
     let imgs = make_images(app, &d, &pages, &p.source_url).await?;
     let n = imgs.lines().count();
@@ -486,7 +507,8 @@ async fn write_post(app: &App, c: &Candidate, angle: &str, related: &[&Candidate
     let post = if app.cfg.page.hashtags { d.post.clone() } else { strip_hashtags(&d.post) };
     let body = final_body(&post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links);
     let id = app.db.insert_post(&c.url, &c.title, &angle, &notes, &body, &imgs, d.score, d.rounds, &srcs.join("\n"), &d.provider)?;
-    tracing::info!("Bài #{id}: {} điểm sau {} vòng, viết bởi {}", d.score, d.rounds, d.provider);
+    app.db.set_score_log(id, &d.score_log());
+    tracing::info!("Bài #{id}: {} điểm sau {} vòng ({}), viết bởi {}", d.score, d.rounds, d.score_log(), d.provider);
     if d.score < app.cfg.page.min_score {
         tracing::warn!("Bài #{id} chưa đạt điểm. Góp ý cuối: {}", truncate(&d.fixes, 300));
     }
@@ -523,6 +545,7 @@ async fn rewrite_inner(app: &App, p: &crate::db::Post, feedback: &str) -> Result
     let srcs = if srcs.is_empty() { vec![p.source_url.clone()] } else { srcs };
     let post = if app.cfg.page.hashtags { d.post.clone() } else { strip_hashtags(&d.post) };
     app.db.update_draft(p.id, &final_body(&post, &srcs, &app.cfg.page.signature, app.cfg.page.break_links), &p.image_path, d.score, d.rounds)?;
+    app.db.set_score_log(p.id, &d.score_log());
     Ok(())
 }
 
@@ -555,8 +578,10 @@ pub async fn send_for_approval(app: &App, id: i64, note: Option<&str>) -> Result
     } else {
         format!(" ⚠️ chưa đạt {min}")
     };
+    let log = app.db.score_log(id);
+    let log = if log.contains('→') { format!("\n✍️ Đã viết lại theo góp ý: {log}") } else { String::new() };
     let caption = format!(
-        "📝 Bài #{} · Điểm {}/100{grade}{}\n📰 {}",
+        "📝 Bài #{} · Điểm {}/100{grade}{log}{}\n📰 {}",
         p.id,
         p.score,
         note.map(|n| format!("\n{n}")).unwrap_or_default(),
@@ -693,7 +718,7 @@ pub async fn run_batch(app: &App, force_count: Option<usize>) -> Result<usize> {
                 if score < app.cfg.page.min_score {
                     low += 1;
                     app.db.set_status(id, "low")?;
-                    tracing::info!("Lô: bài #{id} chỉ {score} điểm, bỏ qua, viết bài khác");
+                    tracing::info!("Lô: bài #{id} viết lại {} vòng vẫn chỉ {score} điểm ({}), đổi đề viết bài khác", app.cfg.page.max_rounds, app.db.score_log(id));
                     continue;
                 }
                 made += 1;
@@ -712,7 +737,7 @@ pub async fn run_batch(app: &App, force_count: Option<usize>) -> Result<usize> {
     let slots = schedule::upcoming(&app.db, &app.cfg.page).iter().map(|(d, t)| format!("{t} {d}")).take(want + 3).collect::<Vec<_>>().join(", ");
     let mut msg = format!("📦 Xong lô: {made}/{want} bài đạt điểm trong {mins:.1} phút.\n🗓 Khung giờ đăng: {slots}");
     if low > 0 {
-        msg += &format!("\n🗑 {low} bài dưới {} điểm không gửi (vẫn xem được trong app, mục Bài viết).", app.cfg.page.min_score);
+        msg += &format!("\n🔁 {low} bài viết lại {} vòng vẫn dưới {} điểm → đã đổi đề viết bài khác (bài cũ vẫn xem được trong app).", app.cfg.page.max_rounds, app.cfg.page.min_score);
     }
     if !errors.is_empty() {
         msg += &format!("\n⚠️ Lỗi: {}", truncate(&errors.join("; "), 600));
