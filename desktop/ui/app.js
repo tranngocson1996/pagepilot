@@ -204,7 +204,7 @@ function renderDetail(el, d) {
     ${d.sources?.length ? `<h3 style="font-size:15px">Nguồn</h3>` + d.sources.map((s) => `<div><a href="#" data-url="${esc(s)}">${esc(s)}</a></div>`).join("") : ""}`;
   $$("[data-act]", el).forEach((b) => (b.onclick = async () => {
     const a = b.dataset.act;
-    if (a === "publish" && !confirm(`Đăng bài #${d.id} lên ${pageName()}? Bài sẽ hiện công khai.`)) return;
+    if (a === "publish" && !(await modal({ title: "Đăng ngay?", text: `Đăng bài #${d.id} lên ${pageName()}? Bài sẽ hiện công khai.`, ok: "Đăng" }))) return;
     await call("post_action", { id: d.id, action: a }, (m) => m);
     if (el.id === "post-detail") loadPosts();
     else renderDetail(el, await invoke("post_detail", { id: d.id }));
@@ -227,10 +227,35 @@ async function dryRun() {
   }
   loadRecent();
 }
+// Hộp hỏi riêng (prompt()/confirm() của trình duyệt không chạy trong webview Tauri trên Mac)
+function modal({ title, text = "", input = null, ok = "OK", cancel = "Huỷ" }) {
+  return new Promise((resolve) => {
+    const bg = document.createElement("div");
+    bg.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:999";
+    bg.innerHTML = `<div class="card" role="dialog" aria-modal="true" style="width:420px;max-width:90vw;margin:0">
+      <h3 style="margin-top:0">${esc(title)}</h3>${text ? `<div class="muted" style="margin-bottom:12px">${esc(text)}</div>` : ""}
+      ${input ? `<input type="${input.type || "text"}" id="modal-in" value="${esc(input.value ?? "")}" placeholder="${esc(input.placeholder || "")}" min="1" max="20" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);margin-bottom:12px">` : ""}
+      <div class="row" style="justify-content:flex-end"><button class="btn" data-m="0">${esc(cancel)}</button><button class="btn primary" data-m="1">${esc(ok)}</button></div></div>`;
+    const done = (v) => { bg.remove(); document.removeEventListener("keydown", key); resolve(v); };
+    const val = () => (input ? $("#modal-in", bg).value : true);
+    const key = (e) => { if (e.key === "Escape") done(null); if (e.key === "Enter") done(val()); };
+    document.addEventListener("keydown", key);
+    bg.onclick = (e) => { if (e.target === bg) done(null); };
+    $('[data-m="0"]', bg).onclick = () => done(null);
+    $('[data-m="1"]', bg).onclick = () => done(val());
+    document.body.appendChild(bg);
+    (input ? $("#modal-in", bg) : $('[data-m="1"]', bg)).focus();
+  });
+}
 async function batchNow() {
-  const n = prompt("Viết bao nhiêu bài? Để trống = đủ cho các lượt sắp tới theo cài đặt.", "");
+  const n = await modal({
+    title: "Viết lô ngay",
+    text: `Viết bao nhiêu bài? Để trống = đủ cho các lượt sắp tới (${CFG.page.posts_per_day} bài/ngày). Mỗi bài thường 1–5 phút.`,
+    input: { type: "number", placeholder: "Để trống = theo cài đặt" },
+    ok: "Bắt đầu viết",
+  });
   if (n === null) return;
-  await call("run_batch", { count: n.trim() ? Number(n) : null }, (r) => `Đã viết ${r} bài và gửi duyệt`);
+  await call("run_batch", { count: String(n).trim() ? Number(n) : null }, (r) => `Đã viết ${r} bài và gửi duyệt`);
   loadRecent();
 }
 async function checkConn() {
@@ -709,7 +734,7 @@ async function checkUpdate(manual) {
 async function installUpdate() {
   const u = pendingUpdate || (await checkUpdate(true));
   if (!u) return;
-  if (!confirm(`Cập nhật lên ${u.version}? App sẽ tải về, cài và tự mở lại (chạy nền sẽ tự chạy lại).`)) return;
+  if (!(await modal({ title: `Cập nhật lên ${u.version}?`, text: "App sẽ tải về, cài và tự mở lại (chạy nền sẽ tự chạy lại).", ok: "Cập nhật" }))) return;
   const btn = $("#upd-go");
   btn.disabled = true;
   let total = 0, got = 0;

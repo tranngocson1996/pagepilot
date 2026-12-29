@@ -545,8 +545,14 @@ pub async fn deliver(app: &App, id: i64) -> Result<()> {
 
 pub async fn send_for_approval(app: &App, id: i64, note: Option<&str>) -> Result<()> {
     let p = app.db.get_post(id)?.context("Không tìm thấy bài")?;
+    let min = app.cfg.page.min_score;
+    let grade = if p.score >= min {
+        if app.auto_mode() { format!(" ✅ đạt (≥{min})") } else { format!(" ✅ đạt (≥{min}) · đang duyệt tay, gửi /auto_on để bài đạt tự vào hàng chờ") }
+    } else {
+        format!(" ⚠️ chưa đạt {min}")
+    };
     let caption = format!(
-        "📝 Bài #{} · Điểm {}/100{}\n📰 {}",
+        "📝 Bài #{} · Điểm {}/100{grade}{}\n📰 {}",
         p.id,
         p.score,
         note.map(|n| format!("\n{n}")).unwrap_or_default(),
