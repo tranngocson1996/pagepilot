@@ -536,26 +536,16 @@ function bindFB() {
 }
 
 // ---------------- Chăm khách ----------------
-const KB_TEMPLATE = `# Giới thiệu
-(Shop/page bán gì, cho ai, điểm khác biệt)
+const KB_TEMPLATE = `# Về chủ page
+(Bạn là ai, làm nghề gì, ở đâu — AI dùng khi có người hỏi "admin là ai")
 
-# Sản phẩm và giá
-- Tên sản phẩm 1: giá …, mô tả ngắn, quy cách
-- Tên sản phẩm 2: giá …
+# Page chia sẻ gì
+(Chủ đề chính, ai nên theo dõi)
 
-# Giao hàng
-(Phí ship, thời gian giao từng khu vực, đơn vị vận chuyển)
+# Liên hệ
+(Email/Zalo nếu muốn công khai; hợp tác thì AI luôn chuyển cho bạn)
 
-# Thanh toán
-(Chuyển khoản / COD / ví…)
-
-# Đổi trả, bảo hành
-(Điều kiện, thời hạn — khách hỏi phần này AI sẽ chuyển cho bạn)
-
-# Liên hệ, giờ làm việc
-(Hotline, Zalo, địa chỉ, giờ mở cửa)
-
-# Câu hỏi thường gặp
+# Câu hay được hỏi
 - Hỏi: …  Đáp: …
 `;
 const CARE_STATUS = {
@@ -582,7 +572,7 @@ async function renderCare() {
       ${chk("enabled", "Bật chăm khách", "Chạy cùng nút Bắt đầu chạy. Đổi xong bấm Dừng rồi Bắt đầu chạy lại để áp dụng.")}
       ${chk("messages", "Trả lời tin nhắn Messenger", "Chỉ trả lời trong 24 giờ kể từ tin khách gửi (quy định Meta).")}
       ${chk("comments", "Trả lời bình luận dưới bài của Page")}
-      ${chk("private_reply", "Nhắn riêng khi khách hỏi giá dưới bình luận", "Facebook cho nhắn riêng 1 lần cho mỗi bình luận.")}
+      ${chk("private_reply", "Nhắn riêng khi người bình luận cần hướng dẫn dài", "Facebook cho nhắn riêng 1 lần cho mỗi bình luận.")}
       ${chk("like_comments", "Bấm thích bình luận đã trả lời")}
       ${num("poll_seconds", "Kiểm tra tin mới mỗi (giây)", "Khoảng 30–60 giây là vừa.")}
       ${num("pause_hours_after_human", "Bạn tự trả lời thì AI tạm ngừng ở cuộc đó (giờ)")}
@@ -590,13 +580,13 @@ async function renderCare() {
       <div class="field"><label for="a-kw">Luôn chuyển cho bạn khi có từ</label><input type="text" id="a-kw" value="${esc((A.escalate_keywords || []).join(", "))}"><div class="help">Cách nhau dấu phẩy.</div></div>
       <div class="field"><label for="a-hold">Tin nhắn chờ khi chuyển cho bạn</label><input type="text" id="a-hold" value="${esc(A.holding_message)}" placeholder="Trống = không gửi"></div>
     </div>
-    <div class="card"><div class="row between"><h3 style="margin:0">Kiến thức sản phẩm</h3>${data.knowledge.trim() ? "" : `<button class="btn" id="kb-tpl">Chèn mẫu</button>`}</div>
-      <div class="muted small" style="margin:6px 0 10px">AI chỉ trả lời dựa trên phần này: giá, sản phẩm, giao hàng, thanh toán, đổi trả, câu hỏi thường gặp. Không có ở đây thì AI chuyển cho bạn.</div>
-      <textarea id="kb" style="width:100%;min-height:280px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font:13px/1.5 inherit">${esc(data.knowledge)}</textarea>
+    <div class="card"><div class="row between"><h3 style="margin:0">Giới thiệu thêm về bạn / page <span class="muted small">(không bắt buộc)</span></h3>${data.knowledge.trim() ? "" : `<button class="btn" id="kb-tpl">Chèn mẫu</button>`}</div>
+      <div class="muted small" style="margin:6px 0 10px">Bình luận: AI tự đọc bài đăng và nguồn gốc bài (link, tư liệu lúc viết) để trả lời. Phần này chỉ để AI biết thêm về bạn khi có người hỏi về admin, liên hệ… Để trống cũng được.</div>
+      <textarea id="kb" style="width:100%;min-height:160px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font:13px/1.5 inherit">${esc(data.knowledge)}</textarea>
     </div>
     <div class="card"><h3>Thử hỏi AI</h3>
-      <div class="row"><select id="t-kind" style="padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg)"><option value="message">Tin nhắn</option><option value="comment">Bình luận</option></select>
-      <input type="text" id="t-q" placeholder="Ví dụ: sản phẩm này giá bao nhiêu, ship về Hải Phòng mất mấy ngày?" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+      <div class="row"><select id="t-kind" style="padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg)"><option value="comment">Bình luận</option><option value="message">Tin nhắn</option></select><select id="t-post" style="padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);max-width:260px"></select>
+      <input type="text" id="t-q" placeholder="Ví dụ: cái này cài trên Windows được không ad?" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
       <button class="btn primary" id="t-go">Hỏi</button></div>
       <div id="t-out" style="margin-top:10px"></div>
     </div>
@@ -611,12 +601,16 @@ async function renderCare() {
   let kbT;
   $("#kb").oninput = () => { clearTimeout(kbT); kbT = setTimeout(() => invoke("save_knowledge", { text: $("#kb").value }), 600); };
   $("#kb-tpl") && ($("#kb-tpl").onclick = () => { $("#kb").value = KB_TEMPLATE; $("#kb").oninput(); });
+  const posts = (await invoke("posts", { filter: "all" }).catch(() => [])).filter((p) => p.status !== "rejected");
+  $("#t-post").innerHTML = posts.length ? posts.map((p) => `<option value="${p.id}">#${p.id} ${esc(p.title)}</option>`).join("") : `<option value="">(chưa có bài)</option>`;
+  $("#t-kind").onchange = () => ($("#t-post").style.display = $("#t-kind").value === "comment" ? "" : "none");
   $("#t-go").onclick = async () => {
     const q = $("#t-q").value.trim();
     if (!q) return;
     $("#t-out").innerHTML = `<div class="row"><div class="spin"></div>AI đang soạn…</div>`;
     try {
-      const d = await invoke("assistant_test", { question: q, kind: $("#t-kind").value });
+      const pid = Number($("#t-post").value) || null;
+      const d = await invoke("assistant_test", { question: q, kind: $("#t-kind").value, postId: pid });
       $("#t-out").innerHTML = `<div class="row" style="margin-bottom:6px">${d.confident && d.should_reply ? `<span class="tag ok"><span class="pip"></span>Sẽ tự trả lời</span>` : d.should_reply ? `<span class="tag warn"><span class="pip"></span>Sẽ chuyển cho bạn</span>` : `<span class="tag neutral"><span class="pip"></span>Không trả lời</span>`}<span class="muted small">${esc(d.intent)} · ${esc(d.reason)}</span></div>
         <div class="card" style="margin:0;white-space:pre-wrap">${esc(d.reply || "(trống)")}</div>
         ${d.private_message ? `<div class="muted small" style="margin-top:6px">Nhắn riêng: ${esc(d.private_message)}</div>` : ""}`;

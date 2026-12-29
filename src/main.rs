@@ -59,6 +59,13 @@ enum Cmd {
     },
     /// Thử từng nhà cung cấp AI (miễn phí trước, Claude sau)
     LlmTest,
+    /// Thử AI trả lời 1 bình luận dưới 1 bài của app (không gửi gì lên Facebook)
+    ReplyTest {
+        #[arg(long)]
+        post: i64,
+        #[arg(long)]
+        text: String,
+    },
     /// Xem các tin mới app đang có (GitHub Trending đứng đầu)
     Sources {
         #[arg(long, default_value_t = 15)]
@@ -151,6 +158,13 @@ async fn main() -> Result<()> {
             let app = Arc::new(pagepilot::open_app(&cli.config)?);
             match cmd {
                 Cmd::Check => check(&app).await,
+                Cmd::ReplyTest { post, text } => {
+                    let (body, notes, sources) = app.db.post_material(post).context("Không tìm thấy bài")?;
+                    let ctx = pagepilot::assistant::context_from(&body, Some((notes, sources)));
+                    let d = pagepilot::assistant::decide(&app, "comment", &ctx, &text).await?;
+                    println!("{}", serde_json::to_string_pretty(&d)?);
+                    Ok(())
+                }
                 Cmd::LlmTest => {
                     for (name, line) in app.llm.test_all().await {
                         println!("{name:<12} {line}");

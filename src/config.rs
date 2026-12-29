@@ -61,11 +61,11 @@ impl Default for Assistant {
             like_comments: true,
             poll_seconds: 45,
             knowledge_file: "knowledge.md".into(),
-            escalate_keywords: ["hoàn tiền", "khiếu nại", "lừa đảo", "bảo hành", "đổi trả", "luật sư", "tố cáo", "hủy đơn", "huỷ đơn"]
+            escalate_keywords: ["hợp tác", "quảng cáo", "booking", "báo giá", "tài trợ", "lừa đảo", "tố cáo", "luật sư", "bản quyền"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-            holding_message: "Dạ shop đã nhận được tin nhắn, nhân viên sẽ phản hồi bạn sớm nhất nhé!".into(),
+            holding_message: "Cảm ơn bạn đã nhắn, mình đọc rồi và sẽ trả lời bạn sớm nhé!".into(),
             pause_hours_after_human: 6,
             comment_days: 7,
         }

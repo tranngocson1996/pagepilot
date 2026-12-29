@@ -93,7 +93,8 @@ github_token = ""   # tuỳ chọn, giúp không bị GitHub giới hạn
 # name = "Ollama"
 # base_url = "http://localhost:11434/v1"
 
-# Chăm khách: AI trả lời tin nhắn Messenger và bình luận trên Page từ file kiến thức.
+# Chăm khách: AI đọc bài viết (và nguồn của bài) để trả lời bình luận, trả lời tin nhắn Messenger.
+# knowledge_file là phần giới thiệu thêm về bạn/page (không bắt buộc).
 # Cần token page có quyền pages_messaging, pages_read_user_content, pages_manage_engagement.
 [assistant]
 enabled = false
@@ -103,8 +104,8 @@ private_reply = false
 like_comments = true
 poll_seconds = 45
 knowledge_file = "knowledge.md"
-escalate_keywords = ["hoàn tiền", "khiếu nại", "lừa đảo", "bảo hành", "đổi trả", "luật sư", "tố cáo", "hủy đơn", "huỷ đơn"]
-holding_message = "Dạ shop đã nhận được tin nhắn, nhân viên sẽ phản hồi bạn sớm nhất nhé!"
+escalate_keywords = ["hợp tác", "quảng cáo", "booking", "báo giá", "tài trợ", "lừa đảo", "tố cáo", "luật sư", "bản quyền"]
+holding_message = "Cảm ơn bạn đã nhắn, mình đọc rồi và sẽ trả lời bạn sớm nhé!"
 pause_hours_after_human = 6
 comment_days = 7
 

@@ -406,10 +406,14 @@ fn save_knowledge(st: State<St>, text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn assistant_test(st: State<'_, St>, question: String, kind: String) -> Result<Value, String> {
+async fn assistant_test(st: State<'_, St>, question: String, kind: String, post_id: Option<i64>) -> Result<Value, String> {
     let app = st.app()?;
     job(&st, "Thử trợ lý", async move {
-        let ctx = if kind == "comment" { "BÀI ĐĂNG CỦA PAGE:\n(bài thử)".to_string() } else { "LỊCH SỬ GẦN ĐÂY:\n(chưa có)".to_string() };
+        let ctx = match post_id.and_then(|id| app.db.post_material(id)) {
+            Some((body, notes, sources)) if kind == "comment" => assistant::context_from(&body, Some((notes, sources))),
+            _ if kind == "comment" => "BÀI ĐĂNG CỦA PAGE:\n(không có)".to_string(),
+            _ => "LỊCH SỬ TIN NHẮN GẦN ĐÂY:\n(chưa có)".to_string(),
+        };
         let d = assistant::decide(&app, &kind, &ctx, &question).await.map_err(err)?;
         Ok(serde_json::to_value(d).unwrap_or_default())
     })

@@ -317,6 +317,29 @@ impl Db {
         c.last_insert_rowid()
     }
 
+    /// Bài do app viết, tìm theo id bài trên Facebook → (nội dung, ghi chú nguồn, link nguồn)
+    pub fn post_by_fb_id(&self, fb_id: &str) -> Option<(String, String, String)> {
+        let c = self.0.lock().unwrap();
+        let tail = fb_id.rsplit('_').next().unwrap_or(fb_id).to_string();
+        c.query_row(
+            "SELECT COALESCE(body,''),COALESCE(notes,''),COALESCE(sources,source_url,'') FROM posts WHERE fb_id=?1 OR fb_id LIKE ?2 ORDER BY id DESC LIMIT 1",
+            params![fb_id, format!("%_{tail}")],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    /// (nội dung, ghi chú nguồn, link nguồn) theo id bài trong app
+    pub fn post_material(&self, id: i64) -> Option<(String, String, String)> {
+        let c = self.0.lock().unwrap();
+        c.query_row("SELECT COALESCE(body,''),COALESCE(notes,''),COALESCE(sources,source_url,'') FROM posts WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     pub fn radar_hit(&self, id: i64) -> Option<(String, String, String)> {
         let c = self.0.lock().unwrap();
         c.query_row("SELECT label,url,title FROM radar_hits WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten()
