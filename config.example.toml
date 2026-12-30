@@ -27,6 +27,7 @@ judge  = "claude-opus-5-5"   # chấm điểm
 research_with_web_fetch = true  # trang nguồn chặn đọc thì nhờ Claude web_fetch
 humanize_pass = true             # thêm bước biên tập chống "mùi AI"
 use_claude = true                # dùng Claude khi các nhà miễn phí lỗi/hết lượt
+local_first = true               # ưu tiên LM Studio / Ollama trên máy trước, lỗi mới sang API online
 
 [sources]
 rss = [

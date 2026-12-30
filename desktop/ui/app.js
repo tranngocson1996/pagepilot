@@ -496,7 +496,8 @@ async function renderSettings() {
 }
 
 function aiSection() {
-  return `<div class="help" style="padding:10px 0">App thử lần lượt từ trên xuống. Nhà nào hết lượt miễn phí trong ngày thì tự chuyển nhà kế tiếp, cuối cùng mới dùng Claude (trả phí).</div>` +
+  return `<div class="field"><label for="local-first">Ưu tiên AI trên máy trước</label><input type="checkbox" id="local-first" ${CFG.models.local_first !== false ? "checked" : ""}><div class="help">Dùng LM Studio / Ollama trước (miễn phí, không giới hạn, chậm hơn). Máy không chạy được thì mới sang Gemini, Groq, OpenRouter, cuối cùng là Claude.</div></div>
+    <div class="help" style="padding:10px 0">Các nhà online thử lần lượt từ trên xuống. Nhà nào hết lượt miễn phí trong ngày thì tự chuyển nhà kế tiếp, cuối cùng mới dùng Claude (trả phí).</div>` +
     PROVIDERS.map((p) => {
       const e = prov(p.name);
       const id = "pv-" + p.name.replace(/\W/g, "");
@@ -520,6 +521,7 @@ function bindAI() {
   });
   $("#claude-key").oninput = (e) => { CFG.secrets.anthropic_api_key = e.target.value.trim(); saveSoon(); };
   $("#claude-use").onchange = (e) => { CFG.models.use_claude = e.target.checked; saveSoon(); };
+  $("#local-first").onchange = (e) => { CFG.models.local_first = e.target.checked; saveSoon(); };
   $("#ai-test").onclick = async () => {
     const rows = await call("llm_test");
     alert(rows.map((r) => `${r.name}: ${r.detail}`).join("\n"));

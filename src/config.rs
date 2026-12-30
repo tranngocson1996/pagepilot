@@ -169,6 +169,8 @@ pub struct Models {
     pub humanize_pass: bool,
     /// Dùng Claude khi các nhà cung cấp miễn phí lỗi hoặc hết lượt
     pub use_claude: bool,
+    /// Ưu tiên AI chạy trên máy (LM Studio / Ollama) trước, lỗi mới sang các API online
+    pub local_first: bool,
 }
 
 impl Default for Models {
@@ -180,6 +182,7 @@ impl Default for Models {
             research_with_web_fetch: true,
             humanize_pass: true,
             use_claude: true,
+            local_first: true,
         }
     }
 }

@@ -32,7 +32,7 @@ pub fn open_app(config_path: &Path) -> Result<App> {
     let http = reqwest::Client::builder().user_agent("pagepilot/0.2").timeout(Duration::from_secs(120)).build()?;
     Ok(App {
         db: db::Db::open(&base_dir.join("data/pagepilot.db"))?,
-        llm: llm::Llm::new(cfg.secrets.anthropic_api_key.clone(), cfg.models.use_claude, cfg.llm.clone()),
+        llm: llm::Llm::new(cfg.secrets.anthropic_api_key.clone(), cfg.models.use_claude, cfg.models.local_first, cfg.llm.clone()),
         tg: telegram::Tg::new(&cfg.secrets.telegram_bot_token, cfg.telegram.chat_id),
         fb: facebook::Fb::new(http.clone(), &cfg.facebook.graph_version, &cfg.facebook.page_id, &cfg.secrets.facebook_page_token),
         http,

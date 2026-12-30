@@ -246,14 +246,19 @@ fn pick_models(base_url: &str, ids: &[String]) -> Vec<String> {
 }
 
 impl Llm {
-    pub fn new(claude_key: String, use_claude: bool, providers: Vec<LlmProvider>) -> Self {
+    pub fn new(claude_key: String, use_claude: bool, local_first: bool, providers: Vec<LlmProvider>) -> Self {
+        let mut providers: Vec<LlmProvider> = providers.into_iter().filter(|p| p.enabled && !p.base_url.trim().is_empty()).collect();
+        if local_first {
+            // sắp xếp ổn định: máy mình lên trước, các nhà online giữ nguyên thứ tự
+            providers.sort_by_key(|p| !is_local(&p.base_url));
+        }
         // model quá tải hay treo kết nối → chờ tối đa 150s rồi coi như quá tải, đổi model khác
         let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(150)).build().unwrap();
         Self {
             has_claude_key: !claude_key.is_empty(),
             claude: Claude::new(claude_key),
             use_claude,
-            providers: providers.into_iter().filter(|p| p.enabled && !p.base_url.trim().is_empty()).collect(),
+            providers,
             http,
             resolved: Mutex::new(HashMap::new()),
             bad_models: Mutex::new(HashMap::new()),
