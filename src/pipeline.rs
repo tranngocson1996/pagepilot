@@ -334,6 +334,9 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
             online = true;
             tracing::info!("Model trên máy ({provider}) chưa đạt → các vòng viết lại dùng AI online");
         }
+        if round >= p.max_rounds.max(1) {
+            break;
+        }
         if let Some(b) = &best {
             tracing::info!("Chưa đạt {} điểm → viết lại (vòng {}/{})", p.min_score, round + 1, p.max_rounds.max(1));
             prev = Some(b.post.clone());
