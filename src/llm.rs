@@ -540,9 +540,23 @@ impl Llm {
 
     /// Hỏi theo chuỗi nhà cung cấp. `a.tools` (web_fetch…) chỉ Claude hỗ trợ.
     pub async fn ask(&self, a: Ask<'_>) -> Result<Answer> {
+        self.ask_with(a, false).await
+    }
+
+    /// Nhà cung cấp này có phải AI chạy trên máy không (LM Studio / Ollama)
+    pub fn is_local_provider(&self, name: &str) -> bool {
+        self.providers.iter().any(|p| p.name == name && is_local(&p.base_url))
+    }
+
+    /// `online_first`: đưa AI online lên trước, AI trên máy xuống cuối (dùng khi model trên máy viết lại không lên điểm)
+    pub async fn ask_with(&self, a: Ask<'_>, online_first: bool) -> Result<Answer> {
         let mut errors = vec![];
+        let mut order: Vec<&LlmProvider> = self.providers.iter().collect();
+        if online_first {
+            order.sort_by_key(|p| is_local(&p.base_url));
+        }
         if a.tools.is_none() {
-            for p in &self.providers {
+            for p in order {
                 if self.is_exhausted(&p.name) || self.provider_blocked(p) {
                     continue;
                 }
@@ -621,7 +635,11 @@ impl Llm {
     }
 
     pub async fn ask_json(&self, a: Ask<'_>) -> Result<(Value, String)> {
-        let ans = self.ask(a).await?;
+        self.ask_json_with(a, false).await
+    }
+
+    pub async fn ask_json_with(&self, a: Ask<'_>, online_first: bool) -> Result<(Value, String)> {
+        let ans = self.ask_with(a, online_first).await?;
         let v = extract_json(&ans.text).map_err(|e| anyhow!("JSON không hợp lệ từ {}: {e}", ans.provider))?;
         Ok((v, ans.provider))
     }

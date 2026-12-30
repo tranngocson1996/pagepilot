@@ -253,6 +253,8 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
 
     let mut best: Option<Draft> = None;
     let mut history: Vec<i64> = vec![];
+    // model trên máy viết chưa đạt → các vòng viết lại chuyển sang AI online (mạnh hơn) cả viết lẫn chấm
+    let mut online = false;
     let mut prev: Option<String> = prev_post.map(String::from);
     let mut feedback: Option<String> = human_feedback.map(|f| format!("Yêu cầu của chủ page (ưu tiên cao nhất): {f}"));
 
@@ -265,7 +267,7 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
         }
         let (w, provider): (Value, String) = app
             .llm
-            .ask_json(Ask { model: &app.cfg.models.writer, system: &writer_system, user, effort: "high", schema: Some(writer_schema.clone()), tools: None })
+            .ask_json_with(Ask { model: &app.cfg.models.writer, system: &writer_system, user, effort: "high", schema: Some(writer_schema.clone()), tools: None }, online)
             .await
             .context("Bước viết nháp lỗi")?;
         let mut post = clean_text(w["post"].as_str().unwrap_or(""));
@@ -273,14 +275,14 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
         if app.cfg.models.humanize_pass {
             match app
                 .llm
-                .ask(Ask {
+                .ask_with(Ask {
                     model: &app.cfg.models.writer,
                     system: &editor_system,
                     user: format!("Ghi chú nguồn (để đối chiếu dữ kiện):\n{notes}\n\nBài cần biên tập:\n<bai>\n{post}\n</bai>\n\nChỉ trả về bài đã sửa, không giải thích."),
                     effort: "medium",
                     schema: None,
                     tools: None,
-                })
+                }, online)
                 .await
             {
                 Ok(edited) if edited.text.trim().len() > post.len() / 2 => {
@@ -293,14 +295,14 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
 
         let (j, judge_by): (Value, String) = app
             .llm
-            .ask_json(Ask {
+            .ask_json_with(Ask {
                 model: &app.cfg.models.judge,
                 system: &judge_system,
                 user: format!("Ghi chú nguồn:\n{notes}\n\nBài cần chấm:\n{post}"),
                 effort: "high",
                 schema: Some(judge_schema.clone()),
                 tools: None,
-            })
+            }, online)
             .await
             .context("Bước chấm điểm lỗi")?;
         let score = j["score"].as_i64().unwrap_or(0).clamp(0, 100);
@@ -328,6 +330,10 @@ async fn write_and_judge(app: &App, url: &str, angle: &str, notes: &str, human_f
             break;
         }
         // chưa đạt → viết lại từ bản tốt nhất tới giờ, theo góp ý của bên chấm cho bản đó
+        if !online && app.llm.is_local_provider(&provider) {
+            online = true;
+            tracing::info!("Model trên máy ({provider}) chưa đạt → các vòng viết lại dùng AI online");
+        }
         if let Some(b) = &best {
             tracing::info!("Chưa đạt {} điểm → viết lại (vòng {}/{})", p.min_score, round + 1, p.max_rounds.max(1));
             prev = Some(b.post.clone());
