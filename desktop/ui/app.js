@@ -534,8 +534,8 @@ function fbSection() {
     ${UI.fb?.issue ? `<div class="field"><span></span><div class="help err" style="margin:0">⚠ ${esc(UI.fb.issue)}</div></div>` : ""}
     ${pages.length > 1 ? `<div class="field"><label for="fb-pick">Chọn page</label><select id="fb-pick">${pages.map((p) => `<option value="${esc(p.id)}" ${p.id === CFG.facebook.page_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>` : ""}
     <details ${pages.length ? "" : "open"}><summary>${pages.length ? "Lấy lại danh sách page" : "Kết nối bằng Meta app (khuyên dùng)"}</summary>
-      <div class="field"><label for="fb-app">App ID</label><input type="text" id="fb-app" placeholder="Trong Settings → Basic"></div>
-      <div class="field"><label for="fb-secret">App Secret</label><input type="password" id="fb-secret" placeholder="Trong Settings → Basic"></div>
+      <div class="field"><label for="fb-app">App ID</label><input type="text" id="fb-app" value="${esc(CFG.facebook.app_id || "")}" placeholder="Trong App settings → Basic"></div>
+      <div class="field"><label for="fb-secret">App Secret</label><input type="password" id="fb-secret" value="${esc(CFG.secrets.facebook_app_secret || "")}" placeholder="Trong App settings → Basic"></div>
       <div class="field"><label for="fb-user">User token</label><input type="password" id="fb-user" placeholder="Từ Graph API Explorer"></div>
       <div class="field"><span></span><div><button class="btn primary" id="fb-go">Lấy danh sách page</button><div class="help" style="margin-top:6px">Cấp quyền pages_show_list, pages_manage_posts, pages_read_engagement (+ business_management nếu Page thuộc Business portfolio). Nhớ chuyển Meta app sang Live.</div></div></div>
     </details>
@@ -556,7 +556,14 @@ function bindFB() {
     renderSettings();
   };
   $("#fb-go").onclick = async () => {
-    const pages = await call("fb_pages", { appId: $("#fb-app").value.trim(), appSecret: $("#fb-secret").value.trim(), userToken: $("#fb-user").value.trim() }, (r) => `Tìm thấy ${r.length} page`);
+    const appId = $("#fb-app").value.trim(), appSecret = $("#fb-secret").value.trim(), userToken = $("#fb-user").value.trim();
+    const miss = [!appId && "App ID", !appSecret && "App Secret", !userToken && "User token"].filter(Boolean);
+    if (miss.length) return toast("Còn thiếu: " + miss.join(", "));
+    // nhớ App ID / App Secret cho lần sau
+    CFG.facebook.app_id = appId;
+    CFG.secrets.facebook_app_secret = appSecret;
+    await invoke("save_settings", { config: CFG });
+    const pages = await call("fb_pages", { appId, appSecret, userToken }, (r) => `Tìm thấy ${r.length} page`);
     await usePage(pages.find((p) => p.id === CFG.facebook.page_id) || pages[0]);
   };
   $("#fb-pick") && ($("#fb-pick").onchange = (e) => usePage((UI.fb_pages || []).find((p) => p.id === e.target.value)));

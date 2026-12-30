@@ -282,6 +282,9 @@ impl Default for ImageCfg {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Facebook {
     pub page_id: String,
+    /// Meta app dùng để đổi token dài hạn (nhớ để khỏi nhập lại)
+    #[serde(default)]
+    pub app_id: String,
     #[serde(default = "d_graph")]
     pub graph_version: String,
 }
@@ -301,6 +304,8 @@ pub struct Secrets {
     pub facebook_page_token: String,
     #[serde(default)]
     pub github_token: String,
+    #[serde(default)]
+    pub facebook_app_secret: String,
 }
 
 fn d_language() -> String { "Tiếng Việt".into() }

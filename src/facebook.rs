@@ -247,6 +247,9 @@ impl Fb {
 
 /// Đổi user token ngắn hạn → danh sách page {id, name, token} (token page không hết hạn)
 pub async fn list_pages(http: &reqwest::Client, version: &str, app_id: &str, app_secret: &str, user_token: &str) -> Result<Vec<Value>> {
+    if app_id.trim().is_empty() || app_secret.trim().is_empty() || user_token.trim().is_empty() {
+        bail!("Cần đủ App ID, App Secret và User token (App ID và App Secret ở developers.facebook.com → app của bạn → App settings → Basic).");
+    }
     let base = format!("https://graph.facebook.com/{version}");
     let v: Value = http
         .get(format!("{base}/oauth/access_token"))
