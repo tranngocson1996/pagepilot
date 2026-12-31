@@ -142,7 +142,14 @@ fn get_settings(st: State<St>) -> Result<Value, String> {
 #[tauri::command]
 fn save_settings(st: State<St>, config: Value) -> Result<(), String> {
     let cfg: Config = serde_json::from_value(config).map_err(|e| format!("Cài đặt sai: {e}"))?;
-    // bài mẫu lưu ra file riêng, config trỏ tới
+    // "Tự duyệt bài đủ điểm" đổi trong app → ghi đè luôn lựa chọn /auto_on, /auto_off cũ từ Telegram (có hiệu lực ngay)
+    if let Ok(old) = Config::load_or_default(&st.cfg_path()) {
+        if old.page.auto_publish != cfg.page.auto_publish {
+            if let Ok(app) = st.app() {
+                let _ = app.db.set_setting("auto", if cfg.page.auto_publish { "1" } else { "0" });
+            }
+        }
+    }
     cfg.save(&st.cfg_path()).map_err(err)
 }
 

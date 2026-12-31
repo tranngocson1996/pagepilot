@@ -234,15 +234,15 @@ function modal({ title, text = "", input = null, ok = "OK", cancel = "Huỷ" }) 
     const bg = document.createElement("div");
     bg.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:999";
     bg.innerHTML = `<div class="card" role="dialog" aria-modal="true" style="width:420px;max-width:90vw;margin:0">
-      <h3 style="margin-top:0">${esc(title)}</h3>${text ? `<div class="muted" style="margin-bottom:12px">${esc(text)}</div>` : ""}
+      <h3 style="margin-top:0">${esc(title)}</h3>${text ? `<div class="muted" style="margin-bottom:12px;white-space:pre-wrap">${esc(text)}</div>` : ""}
       ${input ? `<input type="${input.type || "text"}" id="modal-in" value="${esc(input.value ?? "")}" placeholder="${esc(input.placeholder || "")}" min="1" max="20" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);margin-bottom:12px">` : ""}
-      <div class="row" style="justify-content:flex-end"><button class="btn" data-m="0">${esc(cancel)}</button><button class="btn primary" data-m="1">${esc(ok)}</button></div></div>`;
+      <div class="row" style="justify-content:flex-end">${cancel ? `<button class="btn" data-m="0">${esc(cancel)}</button>` : ""}<button class="btn primary" data-m="1">${esc(ok)}</button></div></div>`;
     const done = (v) => { bg.remove(); document.removeEventListener("keydown", key); resolve(v); };
     const val = () => (input ? $("#modal-in", bg).value : true);
     const key = (e) => { if (e.key === "Escape") done(null); if (e.key === "Enter") done(val()); };
     document.addEventListener("keydown", key);
     bg.onclick = (e) => { if (e.target === bg) done(null); };
-    $('[data-m="0"]', bg).onclick = () => done(null);
+    $('[data-m="0"]', bg) && ($('[data-m="0"]', bg).onclick = () => done(null));
     $('[data-m="1"]', bg).onclick = () => done(val());
     document.body.appendChild(bg);
     (input ? $("#modal-in", bg) : $('[data-m="1"]', bg)).focus();
@@ -319,9 +319,21 @@ function set(path, v) {
 }
 
 let saveTimer;
+// Lưu ngay nếu còn thay đổi đang chờ — gọi trước khi đọc lại cài đặt từ file, nếu không thay đổi vừa làm bị ghi đè
+async function flushSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try { await invoke("save_settings", { config: CFG }); } catch (e) { toast("Không lưu được: " + e); }
+}
+async function loadSettings() {
+  await flushSave();
+  return invoke("get_settings");
+}
 function saveSoon() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
+    saveTimer = null;
     try { await invoke("save_settings", { config: CFG }); } catch (e) { toast("Không lưu được: " + e); }
   }, 500);
 }
@@ -378,7 +390,7 @@ MinerU của nhóm OpenDataLab chuyển PDF, ảnh scan và file Office sang vă
 Cài trên máy thì miễn phí, chạy được trên Windows, Mac, Linux. README chưa nhắc tới tiếng Việt.`;
 
 async function renderSettings() {
-  const s = await invoke("get_settings");
+  const s = await loadSettings();
   CFG = s.config; UI = s.ui || {}; DATA_DIR = s.data_dir;
   const examples = await invoke("get_examples");
   let auto = false;
@@ -524,7 +536,7 @@ function bindAI() {
   $("#local-first").onchange = (e) => { CFG.models.local_first = e.target.checked; saveSoon(); };
   $("#ai-test").onclick = async () => {
     const rows = await call("llm_test");
-    alert(rows.map((r) => `${r.name}: ${r.detail}`).join("\n"));
+    await modal({ title: "Kiểm tra AI", text: rows.map((r) => `${r.name}: ${r.detail}`).join("\n"), ok: "Đóng", cancel: "" });
   };
 }
 
@@ -592,7 +604,7 @@ const CARE_STATUS = {
   ignored: ["Đã bỏ qua", "neutral"],
 };
 async function renderCare() {
-  const s = await invoke("get_settings");
+  const s = await loadSettings();
   CFG = s.config;
   const A = CFG.assistant;
   let data = { knowledge: "", interactions: [] };
@@ -675,7 +687,7 @@ function renderCareList(rows) {
 
 // ---------------- Radar ----------------
 async function renderRadar() {
-  const s = await invoke("get_settings");
+  const s = await loadSettings();
   CFG = s.config;
   const R = CFG.radar;
   const data = await invoke("radar_data");
@@ -764,7 +776,7 @@ $("#upd-go").onclick = installUpdate;
 
 // ---------------- Khởi động ----------------
 (async function init() {
-  const s = await invoke("get_settings");
+  const s = await loadSettings();
   CFG = s.config; UI = s.ui || {}; DATA_DIR = s.data_dir;
   await refresh();
   loadRecent();
