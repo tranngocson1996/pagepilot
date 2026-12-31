@@ -139,3 +139,10 @@ Build cho mini PC Linux: cài Rust trên máy đó rồi chạy cùng lệnh.
 ## Dữ liệu
 - `data/pagepilot.db`: lịch sử tin đã xem, bài viết, điểm, trạng thái (SQLite)
 - `data/images/`: ảnh đã tạo
+
+## Giấy phép
+
+Copyright © 2026 tranngocson1996. PagePilot phát hành theo **GNU LGPL v3** (giống Odoo Community), xem
+[COPYING.LESSER](COPYING.LESSER), [COPYING](COPYING) và [NOTICE](NOTICE). Được dùng, học và chia sẻ; ai phân phối
+bản đã sửa phải giữ thông báo bản quyền, ghi rõ thay đổi và công bố mã nguồn phần sửa theo cùng giấy phép. Tên
+“PagePilot” và icon không được dùng cho sản phẩm phái sinh. Thư viện bên thứ ba giữ giấy phép riêng (xem Cargo.lock).
