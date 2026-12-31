@@ -7,18 +7,37 @@ use std::path::Path;
 pub struct Fb {
     http: reqwest::Client,
     base: String,
-    page_id: String,
-    token: String,
+    /// (page_id, page token) — đổi được khi đang chạy (bạn lấy token mới trong Cài đặt)
+    creds: std::sync::RwLock<(String, String)>,
 }
 
 impl Fb {
     pub fn new(http: reqwest::Client, version: &str, page_id: &str, token: &str) -> Self {
-        Self { http, base: format!("https://graph.facebook.com/{version}"), page_id: page_id.into(), token: token.into() }
+        Self { http, base: format!("https://graph.facebook.com/{version}"), creds: std::sync::RwLock::new((page_id.into(), token.into())) }
+    }
+
+    fn token(&self) -> String {
+        self.creds.read().unwrap().1.clone()
+    }
+
+    /// Cập nhật page/token mới (trả về true nếu có thay đổi)
+    pub fn set_creds(&self, page_id: &str, token: &str) -> bool {
+        let mut c = self.creds.write().unwrap();
+        if c.0 == page_id && c.1 == token {
+            return false;
+        }
+        *c = (page_id.to_string(), token.to_string());
+        true
     }
 
     fn check(v: &Value) -> Result<()> {
         if let Some(e) = v.get("error") {
-            bail!("Facebook lỗi: {} (code {})", e["message"].as_str().unwrap_or("?"), e["code"]);
+            let hint = if e["code"].as_i64() == Some(190) {
+                " → Token Facebook hết hạn hoặc không còn hợp lệ. Vào PagePilot → Cài đặt → Facebook → Lấy lại danh sách page (app tự dùng token mới, không cần chạy lại)."
+            } else {
+                ""
+            };
+            bail!("Facebook lỗi: {} (code {}){hint}", e["message"].as_str().unwrap_or("?"), e["code"]);
         }
         Ok(())
     }
@@ -27,14 +46,14 @@ impl Fb {
         let bytes = tokio::fs::read(image).await?;
         let mime = if image.extension().is_some_and(|e| e == "png") { "image/png" } else { "image/jpeg" };
         let mut form = Form::new()
-            .text("access_token", self.token.clone())
+            .text("access_token", self.token())
             .part("source", Part::bytes(bytes).file_name("photo").mime_str(mime)?);
         form = match message {
             Some(m) => form.text("message", m.to_string()),
             // ảnh tạm, chưa đăng — để gộp vào 1 bài nhiều ảnh
             None => form.text("published", "false"),
         };
-        let v: Value = self.http.post(format!("{}/{}/photos", self.base, self.page_id)).multipart(form).send().await?.json().await?;
+        let v: Value = self.http.post(format!("{}/{}/photos", self.base, self.page_id())).multipart(form).send().await?.json().await?;
         Self::check(&v)?;
         Ok(v)
     }
@@ -45,8 +64,8 @@ impl Fb {
             [] => {
                 let v: Value = self
                     .http
-                    .post(format!("{}/{}/feed", self.base, self.page_id))
-                    .form(&[("message", message), ("access_token", self.token.as_str())])
+                    .post(format!("{}/{}/feed", self.base, self.page_id()))
+                    .form(&[("message", message), ("access_token", self.token().as_str())])
                     .send()
                     .await?
                     .json()
@@ -56,13 +75,13 @@ impl Fb {
             }
             [one] => self.post_photo(one, message).await,
             many => {
-                let mut params: Vec<(String, String)> = vec![("message".into(), message.into()), ("access_token".into(), self.token.clone())];
+                let mut params: Vec<(String, String)> = vec![("message".into(), message.into()), ("access_token".into(), self.token())];
                 for (i, img) in many.iter().take(10).enumerate() {
                     let v = self.upload_photo(img, None).await?;
                     let fbid = v["id"].as_str().unwrap_or("").to_string();
                     params.push((format!("attached_media[{i}]"), serde_json::json!({"media_fbid": fbid}).to_string()));
                 }
-                let v: Value = self.http.post(format!("{}/{}/feed", self.base, self.page_id)).form(&params).send().await?.json().await?;
+                let v: Value = self.http.post(format!("{}/{}/feed", self.base, self.page_id())).form(&params).send().await?.json().await?;
                 Self::check(&v)?;
                 Ok(v["id"].as_str().unwrap_or("").to_string())
             }
@@ -79,8 +98,8 @@ impl Fb {
     pub async fn page_info(&self) -> Result<Value> {
         let v: Value = self
             .http
-            .get(format!("{}/{}", self.base, self.page_id))
-            .query(&[("fields", "id,name,followers_count,fan_count,picture.type(large){url},link"), ("access_token", self.token.as_str())])
+            .get(format!("{}/{}", self.base, self.page_id()))
+            .query(&[("fields", "id,name,followers_count,fan_count,picture.type(large){url},link"), ("access_token", self.token().as_str())])
             .send()
             .await?
             .json()
@@ -95,13 +114,14 @@ impl Fb {
         }))
     }
 
-    pub fn page_id(&self) -> &str {
-        &self.page_id
+    pub fn page_id(&self) -> String {
+        self.creds.read().unwrap().0.clone()
     }
 
     async fn get_json(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
         let mut q: Vec<(&str, &str)> = query.to_vec();
-        q.push(("access_token", self.token.as_str()));
+        let tok = self.token();
+        q.push(("access_token", tok.as_str()));
         let v: Value = self.http.get(format!("{}/{}", self.base, path)).query(&q).send().await?.json().await?;
         Self::check(&v)?;
         Ok(v)
@@ -111,7 +131,7 @@ impl Fb {
         let v: Value = self
             .http
             .post(format!("{}/{}", self.base, path))
-            .query(&[("access_token", self.token.as_str())])
+            .query(&[("access_token", self.token().as_str())])
             .json(&body)
             .send()
             .await?
@@ -127,7 +147,7 @@ impl Fb {
     pub async fn conversations(&self) -> Result<Vec<Value>> {
         let v = self
             .get_json(
-                &format!("{}/conversations", self.page_id),
+                &format!("{}/conversations", self.page_id()),
                 &[("platform", "messenger"), ("fields", "id,updated_time,participants,messages.limit(6){id,message,from,created_time}"), ("limit", "15")],
             )
             .await?;
@@ -138,7 +158,7 @@ impl Fb {
     pub async fn send_message(&self, psid: &str, text: &str) -> Result<String> {
         let v = self
             .post_json(
-                &format!("{}/messages", self.page_id),
+                &format!("{}/messages", self.page_id()),
                 serde_json::json!({"recipient": {"id": psid}, "messaging_type": "RESPONSE", "message": {"text": text}}),
             )
             .await?;
@@ -150,7 +170,7 @@ impl Fb {
     /// Bài đăng gần đây của Page (id, created_time, message)
     pub async fn recent_posts(&self, limit: usize) -> Result<Vec<Value>> {
         let lim = limit.to_string();
-        let v = self.get_json(&format!("{}/posts", self.page_id), &[("fields", "id,created_time,message"), ("limit", lim.as_str())]).await?;
+        let v = self.get_json(&format!("{}/posts", self.page_id()), &[("fields", "id,created_time,message"), ("limit", lim.as_str())]).await?;
         Ok(v["data"].as_array().cloned().unwrap_or_default())
     }
 
@@ -178,7 +198,7 @@ impl Fb {
 
     /// Nhắn riêng cho người bình luận (Facebook cho phép 1 lần / bình luận, trong 7 ngày)
     pub async fn private_reply(&self, comment_id: &str, text: &str) -> Result<()> {
-        self.post_json(&format!("{}/messages", self.page_id), serde_json::json!({"recipient": {"comment_id": comment_id}, "message": {"text": text}}))
+        self.post_json(&format!("{}/messages", self.page_id()), serde_json::json!({"recipient": {"comment_id": comment_id}, "message": {"text": text}}))
             .await?;
         Ok(())
     }
@@ -193,7 +213,7 @@ impl Fb {
         let v: Value = match self
             .http
             .get(format!("{}/debug_token", self.base))
-            .query(&[("input_token", self.token.as_str()), ("access_token", self.token.as_str())])
+            .query(&[("input_token", self.token().as_str()), ("access_token", self.token().as_str())])
             .send()
             .await
         {
@@ -214,7 +234,7 @@ impl Fb {
         let v: Value = match self
             .http
             .get(format!("{}/debug_token", self.base))
-            .query(&[("input_token", self.token.as_str()), ("access_token", self.token.as_str())])
+            .query(&[("input_token", self.token().as_str()), ("access_token", self.token().as_str())])
             .send()
             .await
         {
@@ -234,8 +254,8 @@ impl Fb {
     pub async fn page_name(&self) -> Result<String> {
         let v: Value = self
             .http
-            .get(format!("{}/{}", self.base, self.page_id))
-            .query(&[("fields", "name"), ("access_token", self.token.as_str())])
+            .get(format!("{}/{}", self.base, self.page_id()))
+            .query(&[("fields", "name"), ("access_token", self.token().as_str())])
             .send()
             .await?
             .json()

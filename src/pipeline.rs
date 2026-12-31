@@ -18,6 +18,8 @@ pub type Http = reqwest::Client;
 
 pub struct App {
     pub cfg: Config,
+    /// file cấu hình (đọc lại để nhận token Facebook mới khi đang chạy)
+    pub cfg_path: PathBuf,
     pub base_dir: PathBuf,
     pub db: Db,
     pub llm: Llm,

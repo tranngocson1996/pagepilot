@@ -36,6 +36,7 @@ pub fn open_app(config_path: &Path) -> Result<App> {
         tg: telegram::Tg::new(&cfg.secrets.telegram_bot_token, cfg.telegram.chat_id),
         fb: facebook::Fb::new(http.clone(), &cfg.facebook.graph_version, &cfg.facebook.page_id, &cfg.secrets.facebook_page_token),
         http,
+        cfg_path: config_path.canonicalize()?,
         base_dir,
         cfg,
         gen_lock: tokio::sync::Mutex::new(()),

@@ -46,6 +46,12 @@ async fn scheduler(app: Arc<App>) {
             Some(schedule::Due::Skip(t)) => tracing::warn!("Bỏ lượt {t} vì trễ quá 2 tiếng (máy ngủ hoặc tắt)"),
             None => {}
         }
+        // bạn lấy token Facebook mới trong Cài đặt → dùng ngay, không cần chạy lại
+        if let Ok(c) = crate::config::Config::load(&app.cfg_path) {
+            if !c.secrets.facebook_page_token.is_empty() && app.fb.set_creds(&c.facebook.page_id, &c.secrets.facebook_page_token) {
+                tracing::info!("Đã nhận token Facebook mới từ Cài đặt");
+            }
+        }
         if schedule::batch_due(&app.db, &app.cfg.page) {
             tracing::info!("Đến giờ viết lô ({})", app.cfg.page.batch_time);
             spawn_batch(app.clone(), None);
